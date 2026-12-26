@@ -1,0 +1,30 @@
+// Generated file, DON'T EDIT IT
+package "baijl9924/moontraceql/regex"
+
+import {
+  "moonbitlang/core/debug",
+}
+
+// Values
+
+// Errors
+#derive(Eq, @debug.Debug)
+pub(all) suberror RegexError {
+  InvalidPattern(String, Int32)
+}
+pub impl Show for RegexError
+
+// Types and methods
+pub struct Regex {
+  pattern : String
+  // private fields
+}
+pub fn Regex::compile(String) -> Self raise RegexError
+pub fn Regex::has_metacharacters(Self) -> Bool
+pub fn Regex::is_full_match(Self, String) -> Bool
+pub fn Regex::is_match(Self, String) -> Bool
+pub fn Regex::pattern(Self) -> String
+
+// Type aliases
+
+// Traits
