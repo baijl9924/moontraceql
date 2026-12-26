@@ -8,7 +8,11 @@ import {
 }
 
 // Values
+pub fn compute_critical_path(@model.Trace) -> CriticalPathReport
+
 pub fn eval(@model.TraceStore, @ast.Query) -> EvalOutput raise EvalError
+
+pub fn render_waterfall(@model.Trace, matched_span_ids? : Array[String], highlight_critical_path? : Bool, bar_width? : Int32) -> String
 
 pub fn resolve_attr(@model.Trace, @model.Span, @ast.AttributeRef) -> @model.AttrValue
 
@@ -23,6 +27,26 @@ pub(all) suberror EvalError {
 pub impl Show for EvalError
 
 // Types and methods
+#derive(Eq, @debug.Debug)
+pub(all) struct CriticalPathReport {
+  trace_id : String
+  total_duration_ns : Int64
+  segments : Array[CriticalPathSegment]
+  service_breakdown : Array[ServiceCriticalTime]
+  critical_span_ids : Array[String]
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct CriticalPathSegment {
+  span_index : Int32
+  span_id : String
+  service_name : String
+  span_name : String
+  self_time_ns : Int64
+  total_time_ns : Int64
+  pct_of_trace : Double
+}
+
 #derive(Eq, @debug.Debug)
 pub(all) enum EvalOutput {
   TraceResults(Array[MatchedTrace])
@@ -73,6 +97,13 @@ pub(all) struct SelectedRow {
   duration_ns : Int64
   status : @model.SpanStatus
   fields : Array[(String, @model.AttrValue)]
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct ServiceCriticalTime {
+  service_name : String
+  self_time_ns : Int64
+  pct_of_trace : Double
 }
 
 // Type aliases
