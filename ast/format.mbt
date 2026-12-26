@@ -1,0 +1,275 @@
+///|
+pub fn format_intrinsic(intr : Intrinsic) -> String {
+  match intr {
+    Duration => "duration"
+    Name => "name"
+    Status => "status"
+    StatusMessage => "statusMessage"
+    Kind => "kind"
+    RootName => "rootName"
+    RootServiceName => "rootServiceName"
+    TraceDuration => "traceDuration"
+    NestedSetLeft => "nestedSetLeft"
+    NestedSetRight => "nestedSetRight"
+    ChildCount => "childCount"
+    Parent => "parent"
+    EventName => "event:name"
+    EventTimeSinceStart => "event:timeSinceStart"
+    LinkTraceId => "link:traceID"
+    LinkSpanId => "link:spanID"
+    InstrumentationName => "instrumentation:name"
+    InstrumentationVersion => "instrumentation:version"
+  }
+}
+
+///|
+fn format_scope_prefix(scope : AttrScope) -> String {
+  match scope {
+    Unscoped => "."
+    Span => "span."
+    Resource => "resource."
+    Event => "event."
+    Link => "link."
+    Instrumentation => "instrumentation."
+  }
+}
+
+///|
+/// Formats an `AttributeRef` back to canonical TraceQL syntax.
+pub fn format_attr_ref(attr : AttributeRef) -> String {
+  match attr {
+    IntrinsicRef(i) => format_intrinsic(i)
+    ScopedAttr(scope, key) => "\{format_scope_prefix(scope)}\{key}"
+    ParentIntrinsic(i) => "parent.\{format_intrinsic(i)}"
+    ParentScopedAttr(scope, key) =>
+      match scope {
+        Unscoped => "parent.\{key}"
+        _ => "parent.\{format_scope_prefix(scope)}\{key}"
+      }
+  }
+}
+
+///|
+pub fn format_binary_op(op : BinaryOp) -> String {
+  match op {
+    And => "&&"
+    Or => "||"
+    Eq => "="
+    NotEq => "!="
+    RegexEq => "=~"
+    NotRegexEq => "!~"
+    Lt => "<"
+    LtEq => "<="
+    Gt => ">"
+    GtEq => ">="
+    Add => "+"
+    Sub => "-"
+    Mul => "*"
+    Div => "/"
+    Mod => "%"
+    Pow => "^"
+  }
+}
+
+///|
+pub fn format_structural_op(op : StructuralOp) -> String {
+  match op {
+    Descendant => ">>"
+    Child => ">"
+    Ancestor => "<<"
+    Parent => "<"
+    Sibling => "~"
+    NotDescendant => "!>>"
+    NotChild => "!>"
+    NotAncestor => "!<<"
+    NotParent => "!<"
+    NotSibling => "!~"
+    Union => "&&"
+    Or => "||"
+  }
+}
+
+///|
+fn escape_string_lit(s : String) -> String {
+  let buf = StringBuilder()
+  buf.write_char('"')
+  let chars = s.to_array()
+  for i = 0; i < chars.length(); i = i + 1 {
+    match chars[i] {
+      '"' => buf.write_string("\\\"")
+      '\\' => buf.write_string("\\\\")
+      '\n' => buf.write_string("\\n")
+      '\r' => buf.write_string("\\r")
+      '\t' => buf.write_string("\\t")
+      c => buf.write_char(c)
+    }
+  }
+  buf.write_char('"')
+  buf.to_string()
+}
+
+///|
+/// Formats an `AttrValue` as a TraceQL literal.
+pub fn format_literal(val : @model.AttrValue) -> String {
+  match val {
+    Str(s) => escape_string_lit(s)
+    Int(i) => i.to_string()
+    Float(f) => f.to_string()
+    Bool(b) => if b { "true" } else { "false" }
+    Duration(ns) => @model.format_duration_ns(ns)
+    Status(st) => st.to_string()
+    Kind(k) => k.to_string()
+    Nil => "nil"
+  }
+}
+
+///|
+fn field_op_prec(op : BinaryOp) -> Int32 {
+  match op {
+    Or => 1
+    And => 2
+    Eq | NotEq | RegexEq | NotRegexEq | Lt | LtEq | Gt | GtEq => 3
+    Add | Sub => 4
+    Mul | Div | Mod => 5
+    Pow => 6
+  }
+}
+
+///|
+fn format_field_prec(expr : FieldExpr, parent_prec : Int32) -> String {
+  match expr {
+    Empty => ""
+    Literal(v) => format_literal(v)
+    Attr(a) => format_attr_ref(a)
+    Unary(Not, inner) => {
+      let body = format_field_prec(inner, 7)
+      "!\{body}"
+    }
+    Unary(Neg, inner) => {
+      let body = format_field_prec(inner, 7)
+      "-\{body}"
+    }
+    Binary(op, lhs, rhs) => {
+      let prec = field_op_prec(op)
+      let left_s = format_field_prec(lhs, prec)
+      let right_prec = match op {
+        Pow => prec
+        _ => prec + 1
+      }
+      let right_s = format_field_prec(rhs, right_prec)
+      let combined = "\{left_s} \{format_binary_op(op)} \{right_s}"
+      if prec < parent_prec {
+        "(\{combined})"
+      } else {
+        combined
+      }
+    }
+  }
+}
+
+///|
+/// Pretty-prints a field expression inside `{ ... }`.
+pub fn format_field_expr(expr : FieldExpr) -> String {
+  format_field_prec(expr, 0)
+}
+
+///|
+fn spanset_op_prec(op : StructuralOp) -> Int32 {
+  match op {
+    Or => 1
+    Union => 2
+    _ => 3
+  }
+}
+
+///|
+fn format_spanset_prec(expr : SpansetExpr, parent_prec : Int32) -> String {
+  match expr {
+    Selector(Empty, _) => "{}"
+    Selector(inner, _) => "{ \{format_field_expr(inner)} }"
+    BinarySpanset(op, lhs, rhs, _) => {
+      let prec = spanset_op_prec(op)
+      let left_s = format_spanset_prec(lhs, prec)
+      let right_s = format_spanset_prec(rhs, prec + 1)
+      let combined = "\{left_s} \{format_structural_op(op)} \{right_s}"
+      if prec < parent_prec {
+        "(\{combined})"
+      } else {
+        combined
+      }
+    }
+  }
+}
+
+///|
+/// Pretty-prints a spanset expression.
+pub fn format_spanset(expr : SpansetExpr) -> String {
+  format_spanset_prec(expr, 0)
+}
+
+///|
+fn format_attr_list(attrs : Array[AttributeRef]) -> String {
+  let buf = StringBuilder()
+  for i = 0; i < attrs.length(); i = i + 1 {
+    if i > 0 {
+      buf.write_string(", ")
+    }
+    buf.write_string(format_attr_ref(attrs[i]))
+  }
+  buf.to_string()
+}
+
+///|
+/// Pretty-prints a single pipeline stage.
+pub fn format_stage(stage : PipelineStage) -> String {
+  match stage {
+    Select(attrs, _) => "select(\{format_attr_list(attrs)})"
+    Coalesce(_) => "coalesce()"
+    By(attr, _) => "by(\{format_attr_ref(attr)})"
+    AggregateFilter(func, attr, op, val, _) => {
+      let fname = match func {
+        Count => "count"
+        Avg => "avg"
+        Min => "min"
+        Max => "max"
+        Sum => "sum"
+      }
+      let arg = match attr {
+        Some(a) => format_attr_ref(a)
+        None => ""
+      }
+      "\{fname}(\{arg}) \{format_binary_op(op)} \{format_literal(val)}"
+    }
+    MetricsOp(func, attr, group_by, _) => {
+      let call = match func {
+        Rate => "rate()"
+        CountOverTime => "count_over_time()"
+        AvgOverTime => "avg_over_time(\{format_attr_ref(attr.unwrap())})"
+        MinOverTime => "min_over_time(\{format_attr_ref(attr.unwrap())})"
+        MaxOverTime => "max_over_time(\{format_attr_ref(attr.unwrap())})"
+        SumOverTime => "sum_over_time(\{format_attr_ref(attr.unwrap())})"
+        QuantileOverTime(q) =>
+          "quantile_over_time(\{format_attr_ref(attr.unwrap())}, \{q})"
+        HistogramOverTime =>
+          "histogram_over_time(\{format_attr_ref(attr.unwrap())})"
+      }
+      if group_by.length() > 0 {
+        "\{call} by (\{format_attr_list(group_by)})"
+      } else {
+        call
+      }
+    }
+  }
+}
+
+///|
+/// Pretty-prints a complete TraceQL v2 query in canonical formatting.
+pub fn format_query(query : Query) -> String {
+  let buf = StringBuilder()
+  buf.write_string(format_spanset(query.spanset))
+  for i = 0; i < query.pipeline.length(); i = i + 1 {
+    buf.write_string(" | ")
+    buf.write_string(format_stage(query.pipeline[i]))
+  }
+  buf.to_string()
+}

@@ -1,0 +1,168 @@
+// Generated file, DON'T EDIT IT
+package "baijl9924/moontraceql/ast"
+
+import {
+  "baijl9924/moontraceql/lexer",
+  "baijl9924/moontraceql/model",
+  "moonbitlang/core/debug",
+}
+
+// Values
+pub fn format_attr_ref(AttributeRef) -> String
+
+pub fn format_binary_op(BinaryOp) -> String
+
+pub fn format_field_expr(FieldExpr) -> String
+
+pub fn format_intrinsic(Intrinsic) -> String
+
+pub fn format_literal(@model.AttrValue) -> String
+
+pub fn format_query(Query) -> String
+
+pub fn format_spanset(SpansetExpr) -> String
+
+pub fn format_stage(PipelineStage) -> String
+
+pub fn format_structural_op(StructuralOp) -> String
+
+// Errors
+
+// Types and methods
+#derive(Eq, @debug.Debug)
+pub(all) enum AggregateFunc {
+  Count
+  Avg
+  Min
+  Max
+  Sum
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) enum AttrScope {
+  Unscoped
+  Span
+  Resource
+  Event
+  Link
+  Instrumentation
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) enum AttributeRef {
+  IntrinsicRef(Intrinsic)
+  ScopedAttr(AttrScope, String)
+  ParentIntrinsic(Intrinsic)
+  ParentScopedAttr(AttrScope, String)
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) enum BinaryOp {
+  And
+  Or
+  Eq
+  NotEq
+  RegexEq
+  NotRegexEq
+  Lt
+  LtEq
+  Gt
+  GtEq
+  Add
+  Sub
+  Mul
+  Div
+  Mod
+  Pow
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) enum FieldExpr {
+  Empty
+  Literal(@model.AttrValue)
+  Attr(AttributeRef)
+  Unary(UnaryOp, FieldExpr)
+  Binary(BinaryOp, FieldExpr, FieldExpr)
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) enum Intrinsic {
+  Duration
+  Name
+  Status
+  StatusMessage
+  Kind
+  RootName
+  RootServiceName
+  TraceDuration
+  NestedSetLeft
+  NestedSetRight
+  ChildCount
+  Parent
+  EventName
+  EventTimeSinceStart
+  LinkTraceId
+  LinkSpanId
+  InstrumentationName
+  InstrumentationVersion
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) enum MetricFunc {
+  Rate
+  CountOverTime
+  AvgOverTime
+  MinOverTime
+  MaxOverTime
+  SumOverTime
+  QuantileOverTime(Double)
+  HistogramOverTime
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) enum PipelineStage {
+  Select(Array[AttributeRef], @lexer.SourceSpan)
+  Coalesce(@lexer.SourceSpan)
+  By(AttributeRef, @lexer.SourceSpan)
+  AggregateFilter(AggregateFunc, AttributeRef?, BinaryOp, @model.AttrValue, @lexer.SourceSpan)
+  MetricsOp(MetricFunc, AttributeRef?, Array[AttributeRef], @lexer.SourceSpan)
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct Query {
+  spanset : SpansetExpr
+  pipeline : Array[PipelineStage]
+  source : String
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) enum SpansetExpr {
+  Selector(FieldExpr, @lexer.SourceSpan)
+  BinarySpanset(StructuralOp, SpansetExpr, SpansetExpr, @lexer.SourceSpan)
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) enum StructuralOp {
+  Descendant
+  Child
+  Ancestor
+  Parent
+  Sibling
+  NotDescendant
+  NotChild
+  NotAncestor
+  NotParent
+  NotSibling
+  Union
+  Or
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) enum UnaryOp {
+  Not
+  Neg
+}
+
+// Type aliases
+
+// Traits

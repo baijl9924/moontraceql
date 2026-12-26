@@ -1,0 +1,25 @@
+// Generated file, DON'T EDIT IT
+package "baijl9924/moontraceql/parser"
+
+import {
+  "baijl9924/moontraceql/ast",
+  "baijl9924/moontraceql/lexer",
+  "moonbitlang/core/debug",
+}
+
+// Values
+pub fn parse(String) -> @ast.Query raise ParseError
+
+// Errors
+#derive(Eq, @debug.Debug)
+pub(all) suberror ParseError {
+  LexFailure(@lexer.LexError, String)
+  SyntaxError(String, @lexer.SourceSpan, String)
+}
+pub impl Show for ParseError
+
+// Types and methods
+
+// Type aliases
+
+// Traits
