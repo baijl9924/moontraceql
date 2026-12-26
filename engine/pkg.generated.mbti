@@ -1,0 +1,80 @@
+// Generated file, DON'T EDIT IT
+package "baijl9924/moontraceql/engine"
+
+import {
+  "baijl9924/moontraceql/ast",
+  "baijl9924/moontraceql/model",
+  "moonbitlang/core/debug",
+}
+
+// Values
+pub fn eval(@model.TraceStore, @ast.Query) -> EvalOutput raise EvalError
+
+pub fn resolve_attr(@model.Trace, @model.Span, @ast.AttributeRef) -> @model.AttrValue
+
+pub fn resolve_intrinsic(@model.Trace, @model.Span, @ast.Intrinsic) -> @model.AttrValue
+
+// Errors
+#derive(Eq, @debug.Debug)
+pub(all) suberror EvalError {
+  InvalidRegex(String)
+  RuntimeError(String)
+}
+pub impl Show for EvalError
+
+// Types and methods
+#derive(Eq, @debug.Debug)
+pub(all) enum EvalOutput {
+  TraceResults(Array[MatchedTrace])
+  MetricResults(MetricsResult)
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct HistogramBucket {
+  le_label : String
+  count : Int32
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct MatchedTrace {
+  trace_id : String
+  root_name : String
+  root_service_name : String
+  trace_duration_ns : Int64
+  matched_span_ids : Array[String]
+  matched_span_indices : Array[Int32]
+  spansets : Array[Array[Int32]]
+  rows : Array[SelectedRow]
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct MetricSeries {
+  labels : Array[(String, String)]
+  value : Double
+  sample_count : Int32
+  formatted_value : String
+  buckets : Array[HistogramBucket]
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct MetricsResult {
+  metric_name : String
+  is_duration : Bool
+  window_secs : Double
+  series : Array[MetricSeries]
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct SelectedRow {
+  trace_id : String
+  span_id : String
+  span_name : String
+  service_name : String
+  duration_ns : Int64
+  status : @model.SpanStatus
+  fields : Array[(String, @model.AttrValue)]
+}
+
+// Type aliases
+
+// Traits
