@@ -1,0 +1,135 @@
+// Generated file, DON'T EDIT IT
+package "baijl9924/moontraceql/model"
+
+import {
+  "moonbitlang/core/debug",
+}
+
+// Values
+pub fn format_duration_ns(Int64) -> String
+
+pub fn parse_otlp_json(String) -> TraceStore raise OtlpParseError
+
+// Errors
+#derive(Eq, @debug.Debug)
+pub(all) suberror OtlpParseError {
+  InvalidJson(String)
+  InvalidSchema(String)
+}
+pub impl Show for OtlpParseError
+
+// Types and methods
+#derive(Eq, @debug.Debug)
+pub(all) enum AttrValue {
+  Str(String)
+  Int(Int64)
+  Float(Double)
+  Bool(Bool)
+  Duration(Int64)
+  Status(SpanStatus)
+  Kind(SpanKind)
+  Nil
+}
+pub fn AttrValue::as_number(Self) -> Double?
+pub fn AttrValue::to_display_string(Self) -> String
+pub impl Show for AttrValue
+
+pub(all) struct Span {
+  trace_id : String
+  span_id : String
+  parent_span_id : String
+  name : String
+  kind : SpanKind
+  start_time_unix_nano : Int64
+  end_time_unix_nano : Int64
+  status : SpanStatus
+  status_message : String
+  span_attrs : Map[String, AttrValue]
+  resource_attrs : Map[String, AttrValue]
+  instrumentation_name : String
+  instrumentation_version : String
+  instrumentation_attrs : Map[String, AttrValue]
+  events : Array[SpanEvent]
+  links : Array[SpanLink]
+  mut index : Int32
+  mut parent_index : Int32
+  children : Array[Int32]
+  mut depth : Int32
+  mut nested_set_left : Int32
+  mut nested_set_right : Int32
+}
+pub fn Span::duration_ns(Self) -> Int64
+pub fn Span::is_ancestor_of(Self, Self) -> Bool
+pub fn Span::is_child_of(Self, Self) -> Bool
+pub fn Span::is_descendant_of(Self, Self) -> Bool
+pub fn Span::is_parent_of(Self, Self) -> Bool
+pub fn Span::is_sibling_of(Self, Self) -> Bool
+pub fn Span::new(trace_id~ : String, span_id~ : String, parent_span_id? : String, name~ : String, kind? : SpanKind, start_time_unix_nano~ : Int64, end_time_unix_nano~ : Int64, status? : SpanStatus, status_message? : String, span_attrs? : Map[String, AttrValue], resource_attrs? : Map[String, AttrValue], instrumentation_name? : String, instrumentation_version? : String, instrumentation_attrs? : Map[String, AttrValue], events? : Array[SpanEvent], links? : Array[SpanLink]) -> Self
+pub fn Span::service_name(Self) -> String
+
+#derive(Eq, @debug.Debug)
+pub(all) struct SpanEvent {
+  name : String
+  time_unix_nano : Int64
+  attributes : Map[String, AttrValue]
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) enum SpanKind {
+  Unspecified
+  Internal
+  Server
+  Client
+  Producer
+  Consumer
+}
+pub fn SpanKind::from_otlp_int(Int32) -> Self
+pub fn SpanKind::from_str(String) -> Self?
+pub fn SpanKind::to_string(Self) -> String
+pub impl Show for SpanKind
+
+#derive(Eq, @debug.Debug)
+pub(all) struct SpanLink {
+  trace_id : String
+  span_id : String
+  attributes : Map[String, AttrValue]
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) enum SpanStatus {
+  Unset
+  Ok
+  Error
+}
+pub fn SpanStatus::from_otlp_int(Int32) -> Self
+pub fn SpanStatus::from_str(String) -> Self?
+pub fn SpanStatus::to_string(Self) -> String
+pub impl Show for SpanStatus
+
+pub(all) struct Trace {
+  trace_id : String
+  spans : Array[Span]
+  root_index : Int32
+  root_name : String
+  root_service_name : String
+  start_time_unix_nano : Int64
+  end_time_unix_nano : Int64
+  trace_duration_ns : Int64
+  span_id_to_index : Map[String, Int32]
+}
+pub fn Trace::from_spans(String, Array[Span]) -> Self
+
+pub(all) struct TraceStore {
+  traces : Array[Trace]
+  trace_index : Map[String, Int32]
+}
+pub fn TraceStore::add_spans(Self, Array[Span]) -> Unit
+pub fn TraceStore::add_trace(Self, Trace) -> Unit
+pub fn TraceStore::get_trace(Self, String) -> Trace?
+pub fn TraceStore::new() -> Self
+pub fn TraceStore::span_count(Self) -> Int32
+pub fn TraceStore::trace_count(Self) -> Int32
+
+// Type aliases
+
+// Traits
