@@ -1,0 +1,86 @@
+// Generated file, DON'T EDIT IT
+package "baijl9924/moontraceql/lexer"
+
+import {
+  "moonbitlang/core/debug",
+}
+
+// Values
+pub fn format_diagnostic(String, SourceSpan, String) -> String
+
+pub fn tokenize(String) -> Array[Token] raise LexError
+
+// Errors
+#derive(Eq, @debug.Debug)
+pub(all) suberror LexError {
+  UnexpectedChar(Char, SourceSpan)
+  UnterminatedString(SourceSpan)
+  UnterminatedComment(SourceSpan)
+  InvalidNumber(String, SourceSpan)
+  InvalidDuration(String, SourceSpan)
+  InvalidEscape(Char, SourceSpan)
+}
+pub impl Show for LexError
+
+// Types and methods
+#derive(Eq, @debug.Debug)
+pub(all) struct SourceSpan {
+  start : Int32
+  end : Int32
+  line : Int32
+  col : Int32
+}
+pub fn SourceSpan::new(Int32, Int32, Int32, Int32) -> Self
+
+#derive(Eq, @debug.Debug)
+pub(all) struct Token {
+  kind : TokenKind
+  span : SourceSpan
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) enum TokenKind {
+  LBrace
+  RBrace
+  LParen
+  RParen
+  Comma
+  Dot
+  Pipe
+  Ident(String)
+  StringLit(String)
+  IntLit(Int64)
+  FloatLit(Double)
+  DurationLit(Int64)
+  BoolLit(Bool)
+  NilLit
+  And
+  Or
+  Bang
+  Eq
+  NotEq
+  RegexEq
+  BangTilde
+  Lt
+  LtEq
+  Gt
+  GtEq
+  ShiftRight
+  ShiftLeft
+  Tilde
+  BangGt
+  BangLt
+  BangShiftRight
+  BangShiftLeft
+  Plus
+  Minus
+  Star
+  Slash
+  Percent
+  Caret
+  Eof
+}
+
+// Type aliases
+
+// Traits
