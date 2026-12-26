@@ -1,0 +1,39 @@
+// Generated file, DON'T EDIT IT
+package "baijl9924/moontraceql/linter"
+
+import {
+  "baijl9924/moontraceql/ast",
+  "baijl9924/moontraceql/lexer",
+  "moonbitlang/core/debug",
+}
+
+// Values
+pub fn has_errors(Array[Diagnostic]) -> Bool
+
+pub fn lint(@ast.Query) -> Array[Diagnostic]
+
+// Errors
+
+// Types and methods
+#derive(Eq, @debug.Debug)
+pub(all) struct Diagnostic {
+  severity : Severity
+  code : String
+  message : String
+  span : @lexer.SourceSpan
+  suggestion : String?
+}
+pub impl Show for Diagnostic
+
+#derive(Eq, @debug.Debug)
+pub(all) enum Severity {
+  Error
+  Warning
+  Hint
+}
+pub fn Severity::to_string(Self) -> String
+pub impl Show for Severity
+
+// Type aliases
+
+// Traits
