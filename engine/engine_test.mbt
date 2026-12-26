@@ -252,3 +252,262 @@ test "evaluate TraceQL metrics: count_over_time, quantile_over_time, and histogr
     _ => fail("Expected MetricResults")
   }
 }
+
+///|
+test "evaluate ancestor <<, parent <, negated !>, !<<, !<, !~, and spanset && / ||" {
+  let store = build_fixture_store()
+
+  // Ancestor <<: postgres << api-gateway
+  match
+    @engine.eval(
+      store,
+      @parser.parse(
+        "{ span.db.system = \"postgresql\" } << { resource.service.name = \"api-gateway\" }",
+      ),
+    ) {
+    TraceResults(res) => {
+      assert_eq(res.length(), 1)
+      assert_eq(res[0].matched_span_ids, ["s1", "s4"])
+    }
+    _ => fail("Expected TraceResults")
+  }
+
+  // Direct parent <: postgres < payment-svc
+  match
+    @engine.eval(
+      store,
+      @parser.parse(
+        "{ span.db.system = \"postgresql\" } < { resource.service.name = \"payment-svc\" }",
+      ),
+    ) {
+    TraceResults(res) => {
+      assert_eq(res.length(), 1)
+      assert_eq(res[0].matched_span_ids, ["s3", "s4"])
+    }
+    _ => fail("Expected TraceResults")
+  }
+
+  // Negated direct child !>: api-gateway spans that do NOT have an error direct child
+  match
+    @engine.eval(
+      store,
+      @parser.parse(
+        "{ resource.service.name = \"api-gateway\" } !> { status = error }",
+      ),
+    ) {
+    TraceResults(res) => {
+      assert_eq(res.length(), 1)
+      assert_eq(res[0].trace_id, "trace-checkout-ok")
+    }
+    _ => fail("Expected TraceResults")
+  }
+
+  // Negated sibling !~: payment-svc spans with NO sibling auth-svc
+  match
+    @engine.eval(
+      store,
+      @parser.parse(
+        "{ resource.service.name = \"payment-svc\" } !~ { resource.service.name = \"auth-svc\" }",
+      ),
+    ) {
+    TraceResults(res) => {
+      assert_eq(res.length(), 1)
+      assert_eq(res[0].trace_id, "trace-checkout-ok")
+    }
+    _ => fail("Expected TraceResults")
+  }
+
+  // Spanset && (union across trace)
+  match
+    @engine.eval(
+      store,
+      @parser.parse(
+        "{ resource.service.name = \"auth-svc\" } && { span.db.system = \"postgresql\" }",
+      ),
+    ) {
+    TraceResults(res) => {
+      assert_eq(res.length(), 1)
+      assert_eq(res[0].trace_id, "trace-checkout-err")
+    }
+    _ => fail("Expected TraceResults")
+  }
+
+  // Spanset ||
+  match
+    @engine.eval(
+      store,
+      @parser.parse(
+        "{ span.db.system = \"postgresql\" } || { resource.service.name = \"agent-orchestrator\" }",
+      ),
+    ) {
+    TraceResults(res) => assert_eq(res.length(), 2)
+    _ => fail("Expected TraceResults")
+  }
+}
+
+///|
+test "evaluate root intrinsics, childCount, arithmetic, unscoped lookup, and by/coalesce/aggregates" {
+  let store = build_fixture_store()
+
+  // Root spans only (`parent = nil`) with childCount >= 2
+  match
+    @engine.eval(
+      store,
+      @parser.parse(
+        "{ parent = nil && childCount >= 2 && traceDuration > 400ms }",
+      ),
+    ) {
+    TraceResults(res) => assert_eq(res.length(), 2) // trace-checkout-err & trace-agent-1
+    _ => fail("Expected TraceResults")
+  }
+
+  // Arithmetic: parent.duration - duration > 50ms & retries + 1 = 4
+  match
+    @engine.eval(
+      store,
+      @parser.parse(
+        "{ parent.duration - duration > 50ms && span.retries + 1 = 4 }",
+      ),
+    ) {
+    TraceResults(res) => {
+      assert_eq(res.length(), 1)
+      assert_eq(res[0].matched_span_ids, ["s3"])
+    }
+    _ => fail("Expected TraceResults")
+  }
+
+  // Pipeline: by(resource.service.name) | count() >= 2 matches mcp-postgres (2 tool spans in trace-agent-1)
+  match
+    @engine.eval(
+      store,
+      @parser.parse(
+        "{} | by(resource.service.name) | count() >= 2 | coalesce()",
+      ),
+    ) {
+    TraceResults(res) => {
+      assert_eq(res.length(), 1)
+      assert_eq(res[0].trace_id, "trace-agent-1")
+      assert_eq(res[0].matched_span_ids, ["a2", "a3"])
+    }
+    _ => fail("Expected TraceResults")
+  }
+
+  // Aggregates: avg(duration), max(duration), min(duration), sum(span.retries)
+  match
+    @engine.eval(
+      store,
+      @parser.parse(
+        "{ resource.service.name = \"mcp-postgres\" } | avg(duration) > 260ms",
+      ),
+    ) {
+    TraceResults(res) => assert_eq(res.length(), 1)
+    _ => fail("Expected TraceResults")
+  }
+  match
+    @engine.eval(
+      store,
+      @parser.parse("{ span.retries != nil } | sum(span.retries) >= 3"),
+    ) {
+    TraceResults(res) => {
+      assert_eq(res.length(), 1)
+      assert_eq(res[0].trace_id, "trace-checkout-err")
+    }
+    _ => fail("Expected TraceResults")
+  }
+}
+
+///|
+test "evaluate multi-event and span link attributes" {
+  let sp = @model.Span::new(
+    trace_id="t-ev",
+    span_id="s-ev",
+    name="job.process",
+    kind=Consumer,
+    start_time_unix_nano=1_000_000_000L,
+    end_time_unix_nano=1_200_000_000L,
+    status=Ok,
+    resource_attrs={ "service.name": Str("worker") },
+    events=[
+      {
+        name: "started",
+        time_unix_nano: 1_010_000_000L,
+        attributes: { "stage": Str("init") },
+      },
+      {
+        name: "retry_scheduled",
+        time_unix_nano: 1_150_000_000L,
+        attributes: { "attempt": Int(2L) },
+      },
+    ],
+    links=[
+      {
+        trace_id: "producer-trace-77",
+        span_id: "producer-span-11",
+        attributes: { "queue": Str("orders") },
+      },
+    ],
+  )
+  let store = @model.TraceStore::new()
+  store.add_spans([sp])
+
+  match
+    @engine.eval(
+      store,
+      @parser.parse(
+        "{ kind = consumer && event:name = \"retry_scheduled\" && event.attempt = 2 && link:traceID = \"producer-trace-77\" && link.queue = \"orders\" }",
+      ),
+    ) {
+    TraceResults(res) => assert_eq(res.length(), 1)
+    _ => fail("Expected TraceResults")
+  }
+}
+
+///|
+test "evaluate all TraceQL metrics functions: rate, avg, min, max, sum" {
+  let store = build_fixture_store()
+  match @engine.eval(store, @parser.parse("{} | rate() by (status)")) {
+    MetricResults(m) => {
+      assert_eq(m.metric_name, "rate")
+      assert_eq(m.series.length(), 2) // error, ok
+    }
+    _ => fail("Expected MetricResults")
+  }
+  match
+    @engine.eval(
+      store,
+      @parser.parse(
+        "{ resource.service.name = \"payment-svc\" } | avg_over_time(duration)",
+      ),
+    ) {
+    MetricResults(m) => assert_eq(m.series[0].formatted_value, "200ms")
+    _ => fail("Expected MetricResults")
+  }
+  match
+    @engine.eval(
+      store,
+      @parser.parse(
+        "{ resource.service.name = \"payment-svc\" } | min_over_time(duration)",
+      ),
+    ) {
+    MetricResults(m) => assert_eq(m.series[0].formatted_value, "60ms")
+    _ => fail("Expected MetricResults")
+  }
+  match
+    @engine.eval(
+      store,
+      @parser.parse(
+        "{ resource.service.name = \"payment-svc\" } | max_over_time(duration)",
+      ),
+    ) {
+    MetricResults(m) => assert_eq(m.series[0].formatted_value, "340ms")
+    _ => fail("Expected MetricResults")
+  }
+  match
+    @engine.eval(
+      store,
+      @parser.parse("{ span.retries != nil } | sum_over_time(span.retries)"),
+    ) {
+    MetricResults(m) => assert_eq(m.series[0].value, 3.0)
+    _ => fail("Expected MetricResults")
+  }
+}

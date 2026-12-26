@@ -59,3 +59,42 @@ test "linter emits actionable performance warnings and suggestions" {
   }
   assert_true(suggested_resource)
 }
+
+///|
+test "linter catches E002 non-string regex, E005 post-metrics stage, H001 self-cmp, and W003 literal regex" {
+  let d1 = @linter.lint(@parser.parse("{ name =~ 123 }"))
+  assert_true(@linter.has_errors(d1))
+  assert_eq(d1[0].code, "E002")
+
+  let d2 = @linter.lint(
+    @parser.parse("{ status = error } | rate() | select(name)"),
+  )
+  assert_true(@linter.has_errors(d2))
+  assert_eq(d2[0].code, "E005")
+
+  let d3 = @linter.lint(@parser.parse("{ duration = duration }"))
+  assert_eq(d3[0].code, "H001")
+
+  let d4 = @linter.lint(
+    @parser.parse("{ resource.service.name =~ \"payment\" }"),
+  )
+  assert_eq(d4[0].code, "W003")
+
+  let d5 = @linter.lint(
+    @parser.parse("{ status = error } | count() > \"many\""),
+  )
+  assert_true(@linter.has_errors(d5))
+  assert_eq(d5[0].code, "E003")
+}
+
+///|
+test "linter suggests resource scope for k8s/cloud/host and span scope for gen_ai/db" {
+  let d = @linter.lint(
+    @parser.parse(
+      "{ .k8s.pod.name = \"web-1\" && .gen_ai.tool.name = \"sql\" }",
+    ),
+  )
+  assert_eq(d.length(), 2)
+  assert_true(d[0].suggestion.unwrap().contains("resource.k8s.pod.name"))
+  assert_true(d[1].suggestion.unwrap().contains("span.gen_ai.tool.name"))
+}

@@ -828,6 +828,7 @@ fn apply_trace_pipeline(
 ) -> (Array[Array[Int32]], Array[@ast.AttributeRef]) raise EvalError {
   let mut sets = initial_sets
   let mut selected_attrs : Array[@ast.AttributeRef] = []
+  let mut is_grouped = false
   for i = 0; i < stages.length(); i = i + 1 {
     match stages[i] {
       Select(attrs, _) => selected_attrs = attrs
@@ -838,8 +839,10 @@ fn apply_trace_pipeline(
             combined = merge_span_indices(combined, sets[j])
           }
           sets = if combined.length() > 0 { [combined] } else { [] }
+          is_grouped = false
         }
       By(attr, _) => {
+        is_grouped = true
         let groups : Map[String, Array[Int32]] = Map([])
         let order : Array[String] = []
         for j = 0; j < sets.length(); j = j + 1 {
@@ -865,10 +868,9 @@ fn apply_trace_pipeline(
         sets = next_sets
       }
       AggregateFilter(func, attr_opt, cmp, rhs_val, _) => {
-        // When matching selector-level spansets (each length 1), TraceQL aggregates
-        // evaluate over the coalesced trace spanset unless already grouped by `by(...)`
-        // or produced by structural joins!
-        let agg_sets = if sets.length() > 1 {
+        // When matching selector-level spansets (each length 1) without an explicit
+        // `by(...)` partition, TraceQL aggregates evaluate over the trace's matched spans.
+        let agg_sets = if !is_grouped && sets.length() > 1 {
           let mut all_singletons = true
           for j = 0; j < sets.length(); j = j + 1 {
             if sets[j].length() != 1 {

@@ -77,3 +77,42 @@ test "lexer reports errors on unterminated strings and unexpected chars" {
   let bad2 = Ok(@lexer.tokenize("{ a @ b }")) catch { e => Err(e) }
   assert_true(bad2 is Err(_))
 }
+
+///|
+test "tokenize unicode microsecond unit and multi-unit compound duration" {
+  let toks = @lexer.tokenize("250µs 1h2m3s500ms")
+  assert_eq(toks[0].kind, DurationLit(250_000L))
+  assert_eq(toks[1].kind, DurationLit(3_723_500_000_000L))
+}
+
+///|
+test "tokenize string escapes, boolean/nil keywords, and == synonym" {
+  let toks = @lexer.tokenize("\"a\\nb\\t\\\"c\\\\\" true false nil ==")
+  assert_eq(toks[0].kind, StringLit("a\nb\t\"c\\"))
+  assert_eq(toks[1].kind, BoolLit(true))
+  assert_eq(toks[2].kind, BoolLit(false))
+  assert_eq(toks[3].kind, NilLit)
+  assert_eq(toks[4].kind, Eq)
+}
+
+///|
+test "lexer error cases: unterminated block comment, bad hex, bad escape" {
+  let e1 = Ok(@lexer.tokenize("/* never closed")) catch { e => Err(e) }
+  assert_true(e1 is Err(_))
+  let e2 = Ok(@lexer.tokenize("0x")) catch { e => Err(e) }
+  assert_true(e2 is Err(_))
+  let e3 = Ok(@lexer.tokenize("\"\\q\"")) catch { e => Err(e) }
+  assert_true(e3 is Err(_))
+  let e4 = Ok(@lexer.tokenize("&")) catch { e => Err(e) }
+  assert_true(e4 is Err(_))
+}
+
+///|
+test "format_diagnostic renders line, column, and caret underline" {
+  let src = "{ status = error }\n{ name = @ }"
+  let sp = @lexer.SourceSpan::new(28, 29, 2, 10)
+  let out = @lexer.format_diagnostic(src, sp, "Unexpected character '@'")
+  assert_true(out.contains("line 2, col 10"))
+  assert_true(out.contains("{ name = @ }"))
+  assert_true(out.contains("^"))
+}

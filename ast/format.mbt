@@ -35,16 +35,59 @@ fn format_scope_prefix(scope : AttrScope) -> String {
 }
 
 ///|
+fn is_bare_attr_segment(seg : String) -> Bool {
+  let chars = seg.to_array()
+  if chars.length() == 0 {
+    return false
+  }
+  let c0 = chars[0]
+  if !((c0 >= 'a' && c0 <= 'z') || (c0 >= 'A' && c0 <= 'Z') || c0 == '_') {
+    return false
+  }
+  for i = 1; i < chars.length(); i = i + 1 {
+    let c = chars[i]
+    let ok = (c >= 'a' && c <= 'z') ||
+      (c >= 'A' && c <= 'Z') ||
+      (c >= '0' && c <= '9') ||
+      c == '_' ||
+      c == ':'
+    if !ok {
+      return false
+    }
+  }
+  true
+}
+
+///|
+fn format_attr_key(key : String) -> String {
+  let parts = key.split(".").collect()
+  let buf = StringBuilder()
+  for i = 0; i < parts.length(); i = i + 1 {
+    if i > 0 {
+      buf.write_char('.')
+    }
+    let seg = parts[i].to_owned()
+    if is_bare_attr_segment(seg) {
+      buf.write_string(seg)
+    } else {
+      buf.write_string(escape_string_lit(seg))
+    }
+  }
+  buf.to_string()
+}
+
+///|
 /// Formats an `AttributeRef` back to canonical TraceQL syntax.
 pub fn format_attr_ref(attr : AttributeRef) -> String {
   match attr {
     IntrinsicRef(i) => format_intrinsic(i)
-    ScopedAttr(scope, key) => "\{format_scope_prefix(scope)}\{key}"
+    ScopedAttr(scope, key) =>
+      "\{format_scope_prefix(scope)}\{format_attr_key(key)}"
     ParentIntrinsic(i) => "parent.\{format_intrinsic(i)}"
     ParentScopedAttr(scope, key) =>
       match scope {
-        Unscoped => "parent.\{key}"
-        _ => "parent.\{format_scope_prefix(scope)}\{key}"
+        Unscoped => "parent.\{format_attr_key(key)}"
+        _ => "parent.\{format_scope_prefix(scope)}\{format_attr_key(key)}"
       }
   }
 }
