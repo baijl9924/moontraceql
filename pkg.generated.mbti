@@ -1,0 +1,49 @@
+// Generated file, DON'T EDIT IT
+package "baijl9924/moontraceql"
+
+import {
+  "baijl9924/moontraceql/ast",
+  "baijl9924/moontraceql/engine",
+  "baijl9924/moontraceql/linter",
+  "baijl9924/moontraceql/model",
+  "baijl9924/moontraceql/parser",
+  "moonbitlang/core/debug",
+}
+
+// Values
+pub fn critical_path(@model.Trace) -> @engine.CriticalPathReport
+
+pub fn execute(@model.TraceStore, String) -> @engine.EvalOutput raise QueryError
+
+pub fn format_query(String) -> String raise @parser.ParseError
+
+pub fn lint_query(String) -> Array[@linter.Diagnostic] raise @parser.ParseError
+
+pub fn parse_otlp_json(String) -> @model.TraceStore raise @model.OtlpParseError
+
+pub fn parse_query(String) -> @ast.Query raise @parser.ParseError
+
+pub fn query_otlp(String, String) -> @engine.EvalOutput raise QueryError
+
+pub fn render_critical_path(@engine.CriticalPathReport) -> String
+
+pub fn render_eval_output(@engine.EvalOutput) -> String
+
+pub fn render_waterfall(@model.Trace, matched_span_ids? : Array[String], highlight_critical_path? : Bool, bar_width? : Int32) -> String
+
+pub fn sample_otlp_dataset() -> String
+
+// Errors
+#derive(Eq, @debug.Debug)
+pub(all) suberror QueryError {
+  OtlpError(@model.OtlpParseError)
+  ParseFailure(@parser.ParseError)
+  EvalFailure(@engine.EvalError)
+}
+pub impl Show for QueryError
+
+// Types and methods
+
+// Type aliases
+
+// Traits

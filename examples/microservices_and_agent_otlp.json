@@ -1,0 +1,102 @@
+{
+  "resourceSpans": [
+    {
+      "resource": {
+        "attributes": [
+          { "key": "service.name", "value": { "stringValue": "api-gateway" } },
+          { "key": "deployment.environment", "value": { "stringValue": "prod" } }
+        ]
+      },
+      "scopeSpans": [
+        {
+          "scope": { "name": "otel.http.server", "version": "1.24.0" },
+          "spans": [
+            {
+              "traceId": "tr-checkout-502",
+              "spanId": "gw-01",
+              "name": "POST /api/v2/checkout",
+              "kind": 2,
+              "startTimeUnixNano": "1735200000000000000",
+              "endTimeUnixNano": "1735200000620000000",
+              "attributes": [
+                { "key": "http.method", "value": { "stringValue": "POST" } },
+                { "key": "http.status_code", "value": { "intValue": "502" } },
+                { "key": "tenant.tier", "value": { "stringValue": "enterprise" } }
+              ],
+              "status": { "code": 2, "message": "upstream payment timeout" }
+            },
+            {
+              "traceId": "tr-checkout-200",
+              "spanId": "gw-02",
+              "name": "POST /api/v2/checkout",
+              "kind": 2,
+              "startTimeUnixNano": "1735200002000000000",
+              "endTimeUnixNano": "1735200002110000000",
+              "attributes": [
+                { "key": "http.method", "value": { "stringValue": "POST" } },
+                { "key": "http.status_code", "value": { "intValue": "200" } },
+                { "key": "tenant.tier", "value": { "stringValue": "pro" } }
+              ],
+              "status": { "code": 1 }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "resource": {
+        "attributes": [
+          { "key": "service.name", "value": { "stringValue": "payment-svc" } }
+        ]
+      },
+      "scopeSpans": [
+        {
+          "scope": { "name": "otel.payment", "version": "2.1.0" },
+          "spans": [
+            {
+              "traceId": "tr-checkout-502",
+              "spanId": "pay-01",
+              "parentSpanId": "gw-01",
+              "name": "payment.charge",
+              "kind": 3,
+              "startTimeUnixNano": "1735200000065000000",
+              "endTimeUnixNano": "1735200000590000000",
+              "attributes": [
+                { "key": "payment.provider", "value": { "stringValue": "stripe" } },
+                { "key": "retries", "value": { "intValue": "3" } }
+              ],
+              "status": { "code": 2, "message": "deadline exceeded" }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "resource": {
+        "attributes": [
+          { "key": "service.name", "value": { "stringValue": "agent-orchestrator" } }
+        ]
+      },
+      "scopeSpans": [
+        {
+          "scope": { "name": "otel.genai.agent", "version": "0.9.0" },
+          "spans": [
+            {
+              "traceId": "tr-agent-guardrail",
+              "spanId": "ag-root",
+              "name": "agent.plan_and_execute",
+              "kind": 2,
+              "startTimeUnixNano": "1735200005000000000",
+              "endTimeUnixNano": "1735200006450000000",
+              "attributes": [
+                { "key": "gen_ai.system", "value": { "stringValue": "gemini" } },
+                { "key": "gen_ai.usage.output_tokens", "value": { "intValue": "1150" } }
+              ],
+              "status": { "code": 1 }
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

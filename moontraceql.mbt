@@ -1,3 +1,180 @@
-// Main package file for your library code.
-// Put public APIs and shared helpers here.
-// Keep blocks small and focused for easy refactors.
+///|
+/// Unified error type returned by high-level `moontraceql` operations.
+#derive(Eq, Debug)
+pub(all) suberror QueryError {
+  OtlpError(@model.OtlpParseError)
+  ParseFailure(@parser.ParseError)
+  EvalFailure(@engine.EvalError)
+}
+
+///|
+pub impl Show for QueryError with fn output(self, logger) {
+  match self {
+    OtlpError(e) => Show::output(e, logger)
+    ParseFailure(e) => Show::output(e, logger)
+    EvalFailure(e) => Show::output(e, logger)
+  }
+}
+
+///|
+/// Parses a TraceQL v2 query string into an AST.
+pub fn parse_query(source : String) -> @ast.Query raise @parser.ParseError {
+  @parser.parse(source)
+}
+
+///|
+/// Parses and canonically formats a TraceQL v2 query string.
+pub fn format_query(source : String) -> String raise @parser.ParseError {
+  @ast.format_query(@parser.parse(source))
+}
+
+///|
+/// Parses a TraceQL v2 query and runs static semantic validation and performance linting.
+pub fn lint_query(
+  source : String,
+) -> Array[@linter.Diagnostic] raise @parser.ParseError {
+  @linter.lint(@parser.parse(source))
+}
+
+///|
+/// Parses an OpenTelemetry OTLP/JSON `ExportTraceServiceRequest` payload into an indexed `TraceStore`.
+pub fn parse_otlp_json(
+  json_text : String,
+) -> @model.TraceStore raise @model.OtlpParseError {
+  @model.parse_otlp_json(json_text)
+}
+
+///|
+/// Compiles and executes a TraceQL v2 query string against an existing `TraceStore`.
+pub fn execute(
+  store : @model.TraceStore,
+  query_source : String,
+) -> @engine.EvalOutput raise QueryError {
+  let query = @parser.parse(query_source) catch { e => raise ParseFailure(e) }
+  @engine.eval(store, query) catch {
+    e => raise EvalFailure(e)
+  }
+}
+
+///|
+/// One-shot convenience helper: decodes OTLP/JSON traces and evaluates a TraceQL v2 query.
+pub fn query_otlp(
+  otlp_json : String,
+  query_source : String,
+) -> @engine.EvalOutput raise QueryError {
+  let store = @model.parse_otlp_json(otlp_json) catch {
+    e => raise OtlpError(e)
+  }
+  execute(store, query_source)
+}
+
+///|
+/// Computes the wall-clock critical path and per-service self-time breakdown for a trace.
+pub fn critical_path(trace : @model.Trace) -> @engine.CriticalPathReport {
+  @engine.compute_critical_path(trace)
+}
+
+///|
+/// Renders an OpenTelemetry trace as an ASCII waterfall timeline.
+pub fn render_waterfall(
+  trace : @model.Trace,
+  matched_span_ids~ : Array[String] = [],
+  highlight_critical_path~ : Bool = true,
+  bar_width~ : Int32 = 36,
+) -> String {
+  @engine.render_waterfall(
+    trace,
+    matched_span_ids~,
+    highlight_critical_path~,
+    bar_width~,
+  )
+}
+
+///|
+/// Formats a `CriticalPathReport` into a readable terminal summary.
+pub fn render_critical_path(report : @engine.CriticalPathReport) -> String {
+  let buf = StringBuilder()
+  buf.write_string(
+    "Critical Path for trace \{report.trace_id} (total \{@model.format_duration_ns(report.total_duration_ns)}):\n",
+  )
+  buf.write_string("  Service Bottleneck Breakdown:\n")
+  for i = 0; i < report.service_breakdown.length(); i = i + 1 {
+    let svc = report.service_breakdown[i]
+    let bar_len = (svc.pct_of_trace / 4.0).round().to_int()
+    let clamped = if bar_len < 1 && svc.self_time_ns > 0L {
+      1
+    } else if bar_len > 25 {
+      25
+    } else {
+      bar_len
+    }
+    let bar = String::make(clamped, '#')
+    buf.write_string(
+      "    - \{svc.service_name}: \{@model.format_duration_ns(svc.self_time_ns)} (\{svc.pct_of_trace}%) [\{bar}]\n",
+    )
+  }
+  buf.to_string()
+}
+
+///|
+/// Renders `EvalOutput` (matched traces or TraceQL metrics) into clean terminal text.
+pub fn render_eval_output(output : @engine.EvalOutput) -> String {
+  let buf = StringBuilder()
+  match output {
+    TraceResults(traces) => {
+      buf.write_string("Matched \{traces.length()} trace(s):\n")
+      for i = 0; i < traces.length(); i = i + 1 {
+        let t = traces[i]
+        buf.write_string(
+          "  [\{i + 1}] trace=\{t.trace_id} root=\{t.root_service_name}:\{t.root_name} total=\{@model.format_duration_ns(t.trace_duration_ns)} matched_spans=\{t.matched_span_ids.length()}\n",
+        )
+        for j = 0; j < t.rows.length(); j = j + 1 {
+          let row = t.rows[j]
+          buf.write_string(
+            "      - span=\{row.span_id} (\{row.service_name}:\{row.span_name}) dur=\{@model.format_duration_ns(row.duration_ns)} status=\{row.status.to_string()}",
+          )
+          if row.fields.length() > 0 {
+            buf.write_string(" | ")
+            for k = 0; k < row.fields.length(); k = k + 1 {
+              if k > 0 {
+                buf.write_string(", ")
+              }
+              let (fname, fval) = row.fields[k]
+              buf.write_string("\{fname}=\{fval.to_display_string()}")
+            }
+          }
+          buf.write_char('\n')
+        }
+      }
+    }
+    MetricResults(m) => {
+      buf.write_string(
+        "Metric: \{m.metric_name} (series=\{m.series.length()}, window=\{((m.window_secs * 100.0).round() / 100.0)}s):\n",
+      )
+      for i = 0; i < m.series.length(); i = i + 1 {
+        let s = m.series[i]
+        let lbl = StringBuilder()
+        lbl.write_char('{')
+        for j = 0; j < s.labels.length(); j = j + 1 {
+          if j > 0 {
+            lbl.write_string(", ")
+          }
+          let (k, v) = s.labels[j]
+          lbl.write_string("\{k}=\"\{v}\"")
+        }
+        lbl.write_char('}')
+        buf.write_string(
+          "  \{lbl.to_string()} => \{s.formatted_value} (samples=\{s.sample_count})\n",
+        )
+        if s.buckets.length() > 0 {
+          for b = 0; b < s.buckets.length(); b = b + 1 {
+            let bkt = s.buckets[b]
+            let bar = String::make(bkt.count * 3, '#')
+            buf.write_string("      le<=\{bkt.le_label}: \{bkt.count} \{bar}\n")
+          }
+        }
+      }
+    }
+  }
+  buf.to_string()
+}

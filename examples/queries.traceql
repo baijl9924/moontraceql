@@ -1,0 +1,23 @@
+// Sample TraceQL v2 queries runnable with:
+//   moon run cmd/main -- query '<query>'
+
+// 1. Structural descendant: API Gateway calling failing PostgreSQL span
+{ resource.service.name = "api-gateway" } >> { span.db.system = "postgresql" && status = error } | select(resource.service.name, name, duration, status)
+
+// 2. AI Agent GenAI observability: High-token agent invoking failing sql_* MCP tool
+{ resource.service.name = "agent-orchestrator" && span.gen_ai.usage.output_tokens > 800 } >> { span.gen_ai.tool.name =~ "^sql_.*" && status = error } | select(resource.service.name, span.gen_ai.tool.name, statusMessage)
+
+// 3. Negated structural check: Gateway requests with NO error descendants
+{ resource.service.name = "api-gateway" } !>> { status = error } | select(resource.service.name, span.http.status_code, duration)
+
+// 4. Parent-scoped + Span Event correlation
+{ event:name = "exception" && parent.resource.service.name = "api-gateway" } | select(resource.service.name, event.exception.type, span.retries)
+
+// 5. TraceQL Metrics: P95 latency per service
+{} | quantile_over_time(duration, 0.95) by (resource.service.name)
+
+// 6. TraceQL Metrics: Error count per service
+{ status = error } | count_over_time() by (resource.service.name)
+
+// 7. TraceQL Metrics: Payment service latency histogram
+{ resource.service.name = "payment-svc" } | histogram_over_time(duration)

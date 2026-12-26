@@ -108,6 +108,7 @@ fn format_metric_value(
       "\{scaled}/s"
     }
     CountOverTime => value.round().to_int64().to_string()
+    HistogramOverTime => "\{value.round().to_int64()} samples"
     _ =>
       if is_duration {
         @model.format_duration_ns(value.round().to_int64())
