@@ -857,7 +857,9 @@ function getWaterfallOnDemand(traceId) {
     return state.waterfallCache[cacheKey];
   }
   const resp = JSON.parse(
-    engine.trace_waterfall_json(state.otlpText, traceId, JSON.stringify(matchedIds)),
+    engine.trace_waterfall_with_mode_json(
+      state.otlpText, traceId, JSON.stringify(matchedIds), state.strictOtlp,
+    ),
   );
   if (!resp.ok || !resp.waterfall) return null;
   state.waterfallCache[cacheKey] = resp.waterfall;
@@ -970,7 +972,9 @@ function runDiff() {
   clearNode(kpiBox);
   clearNode(container);
 
-  const res = JSON.parse(engine.diff_traces_json(state.otlpText, baseId, candId));
+  const res = JSON.parse(
+    engine.diff_traces_with_mode_json(state.otlpText, baseId, candId, state.strictOtlp),
+  );
   if (!res.ok) {
     container.appendChild(el("div", { className: "alert-banner", role: "alert", textContent: res.error }));
     return;

@@ -36,3 +36,25 @@ test "web bridge: inspect, cache hit, analyze, waterfall, format, diff, and ReDo
   assert_true(probe.contains("\"matched_positive\":true"))
   assert_true(probe.contains("\"matched_negative\":false"))
 }
+
+///|
+test "web bridge: waterfall and diff validation is independent of store history" {
+  let strict_data =
+    #|{"spans":[{"traceId":"4bf92f3577b34da6a3ce929d0e0e4736","spanId":"00f067aa0ba902b7","name":"root"}]}
+  let data = @web.sample_dataset()
+  let trace_id = "tr-checkout-502"
+  let baseline = "tr-checkout-200"
+  let strict_store = @web.inspect_store_with_mode_json(strict_data, true)
+  assert_true(strict_store.contains("\"ok\":true"))
+  let wf = @web.trace_waterfall_json(data, trace_id, "[]")
+  assert_true(wf.contains("\"ok\":true"))
+  let rejected = @web.trace_waterfall_with_mode_json(data, trace_id, "[]", true)
+  assert_true(rejected.contains("strict OTLP requires"))
+
+  let reloaded = @web.inspect_store_with_mode_json(strict_data, true)
+  assert_true(reloaded.contains("\"ok\":true"))
+  let diff = @web.diff_traces_json(data, baseline, trace_id)
+  assert_true(diff.contains("\"ok\":true"))
+  let rejected = @web.diff_traces_with_mode_json(data, baseline, trace_id, true)
+  assert_true(rejected.contains("strict OTLP requires"))
+}

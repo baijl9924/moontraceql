@@ -11,6 +11,7 @@ const engineUrl = pathToFileURL(path.resolve(engineArg)).href;
 const eng = await import(engineUrl);
 
 const ds = eng.sample_dataset();
+const strictJson = fs.readFileSync("examples/otel_collector_strict.json", "utf8");
 let passed = 0;
 
 function check(name, fn) {
@@ -149,10 +150,6 @@ check("formatter preserves 619999us and (2 ^ 3) ^ 2 = 64 semantics", () => {
 
 // 9. Strict Collector fixture + int64 precision + structured AnyValue + all-zero rejection
 check("strict OTLP Collector fixture preserves int64 > 2^53 and structured AnyValue", () => {
-  const strictJson = fs.readFileSync(
-    path.resolve("examples/otel_collector_strict.json"),
-    "utf8",
-  );
   const r = JSON.parse(
     eng.analyze_query_with_mode_json(
       strictJson,
@@ -189,7 +186,42 @@ check("store caching avoids re-parsing and trace_waterfall_json works on demand"
   assert.equal(wf.waterfall.trace_id, "tr-checkout-502");
 });
 
-// 11. Wide 4,096-leaf star-tree structural join linear time check
+// 11. Each call chooses its ID policy, even when switching stores without inspecting first.
+check("waterfall and diff do not inherit strict IDs from an earlier call", () => {
+  assert.equal(JSON.parse(eng.inspect_store_with_mode_json(strictJson, true)).ok, true);
+  const wf = JSON.parse(eng.trace_waterfall_json(ds, "tr-checkout-502", '["db-01"]'));
+  assert.equal(wf.ok, true, wf.error);
+  assert.equal(wf.waterfall.trace_id, "tr-checkout-502");
+
+  assert.equal(JSON.parse(eng.inspect_store_with_mode_json(strictJson, true)).ok, true);
+  const diff = JSON.parse(eng.diff_traces_json(ds, "tr-agent-fast", "tr-agent-n-plus-one"));
+  assert.equal(diff.ok, true, diff.error);
+  assert.equal(diff.diff.delta_duration_ns, 1660000000);
+});
+
+// 12. A cached lenient store must never bypass strict validation, or vice versa.
+check("explicit ID validation applies to both diagnostics and reuses the matching store", () => {
+  const id = "4bf92f3577b34da6a3ce929d0e0e4736";
+  assert.equal(JSON.parse(eng.inspect_store_json(ds)).ok, true);
+  for (const result of [
+    eng.trace_waterfall_with_mode_json(ds, "tr-checkout-502", "[]", true),
+    eng.diff_traces_with_mode_json(ds, "tr-agent-fast", "tr-agent-n-plus-one", true),
+  ]) {
+    const rejected = JSON.parse(result);
+    assert.equal(rejected.ok, false);
+    assert.match(rejected.error, /strict OTLP requires/);
+  }
+  assert.equal(JSON.parse(eng.inspect_store_json(ds)).cache_hit, true);
+
+  const wf = JSON.parse(eng.trace_waterfall_with_mode_json(strictJson, id, "[]", true));
+  assert.equal(wf.waterfall.trace_id, id);
+  assert.equal(JSON.parse(eng.inspect_store_with_mode_json(strictJson, true)).cache_hit, true);
+  const diff = JSON.parse(eng.diff_traces_with_mode_json(strictJson, id, id, true));
+  assert.equal(diff.diff.delta_duration_ns, 0);
+  assert.equal(JSON.parse(eng.inspect_store_with_mode_json(strictJson, true)).cache_hit, true);
+});
+
+// 13. Wide 4,096-leaf star-tree structural join linear time check
 check("4,096-leaf star-tree {name='leaf'} >> {name='leaf'} completes in linear time", () => {
   const spans = [{ traceId: "star", spanId: "r", name: "root", startTimeUnixNano: 0, endTimeUnixNano: 1000000 }];
   for (let i = 0; i < 4096; i += 1) {

@@ -86,14 +86,26 @@ pub fn inspect_store_with_mode_json(
 }
 
 ///|
-/// Builds waterfall & critical-path JSON on demand for a single trace in the cached store.
+/// Builds a waterfall using the default lenient OTLP ID policy.
 #export_name("trace_waterfall_json")
 pub fn trace_waterfall_json(
   otlp_input : String,
   trace_id : String,
   matched_ids_json : String,
 ) -> String {
-  match get_or_parse_store(otlp_input, cached_strict.val) {
+  trace_waterfall_with_mode_json(otlp_input, trace_id, matched_ids_json, false)
+}
+
+///|
+/// Builds waterfall and critical-path JSON with explicit OTLP ID validation.
+#export_name("trace_waterfall_with_mode_json")
+pub fn trace_waterfall_with_mode_json(
+  otlp_input : String,
+  trace_id : String,
+  matched_ids_json : String,
+  strict : Bool,
+) -> String {
+  match get_or_parse_store(otlp_input, strict) {
     Err(msg) =>
       j_obj([("ok", Json::boolean(false)), ("error", Json::string(msg))]).stringify()
     Ok((store, _, _)) =>
@@ -284,14 +296,26 @@ pub fn analyze_query_with_mode_json(
 }
 
 ///|
-/// Computes a distributed trace latency diff between two traces in the OTLP payload.
+/// Compares two traces using the default lenient OTLP ID policy.
 #export_name("diff_traces_json")
 pub fn diff_traces_json(
   otlp_input : String,
   baseline_id : String,
   candidate_id : String,
 ) -> String {
-  let (store, _, _) = match get_or_parse_store(otlp_input, cached_strict.val) {
+  diff_traces_with_mode_json(otlp_input, baseline_id, candidate_id, false)
+}
+
+///|
+/// Computes a trace latency diff with explicit OTLP ID validation.
+#export_name("diff_traces_with_mode_json")
+pub fn diff_traces_with_mode_json(
+  otlp_input : String,
+  baseline_id : String,
+  candidate_id : String,
+  strict : Bool,
+) -> String {
+  let (store, _, _) = match get_or_parse_store(otlp_input, strict) {
     Ok(v) => v
     Err(msg) =>
       return j_obj([("ok", Json::boolean(false)), ("error", Json::string(msg))]).stringify()

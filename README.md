@@ -19,7 +19,7 @@ Verifiable output:
 ```text
 Matched 1 trace(s):
   [1] trace=tr-checkout-502 root=api-gateway:POST /api/v2/checkout total=620ms matched_spans=1
-      - span=db-01 (postgres-ledger:SELECT ledger_balance) dur=440ms status=error | resource.service.name=postgres-ledger, name=SELECT ledger_balance, duration=440ms
+      - span=db-01 (postgres-ledger:SELECT ledger FOR UPDATE) dur=440ms status=error | resource.service.name=postgres-ledger, name=SELECT ledger FOR UPDATE, duration=440ms
 ```
 
 To also return the ancestor context span (`gw-01`), use the Tempo 2.9.x bilateral union operator `&>>` (`{ ... } &>> { ... } | count() = 2`).
@@ -78,6 +78,8 @@ node scripts/verify_conformance.mjs ./_build/js/release/build/web/web.mjs
 moon run --target native cmd/cli -- stats --strict --file examples/otel_collector_strict.json --json
 moon run cmd/main -- demo
 ```
+
+The browser ESM functions `trace_waterfall_json` and `diff_traces_json` use lenient OTLP IDs on every call. For strict IDs, call `trace_waterfall_with_mode_json(payload, traceId, matchedIdsJson, true)` or `diff_traces_with_mode_json(payload, baselineId, candidateId, true)`. The store cache is keyed by both the payload and the validation mode.
 
 To run the Playground locally:
 
