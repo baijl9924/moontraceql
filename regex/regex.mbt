@@ -182,7 +182,10 @@ fn Parser::parse_quantified(self : Parser) -> Node raise RegexError {
             if self.peek() == Some('?') {
               ignore(self.advance())
             }
-            atom = Repeat(atom, min_rep, max_rep)
+            atom = match (atom, min_rep, max_rep) {
+              (Empty, _, _) | (_, 0, Some(0)) => Empty
+              _ => Repeat(atom, min_rep, max_rep)
+            }
           }
           None => {
             self.pos = saved
@@ -453,7 +456,20 @@ fn Parser::parse_class_item(
 const MAX_NFA_INSTRUCTIONS : Int32 = 8192
 
 ///|
-fn check_prog_limit(prog : Array[Inst]) -> Unit raise RegexError {
+const MAX_EMIT_STEPS : Int32 = 16384
+
+///|
+fn check_emit_budget(
+  prog : Array[Inst],
+  steps : Ref[Int32],
+) -> Unit raise RegexError {
+  steps.val = steps.val + 1
+  if steps.val > MAX_EMIT_STEPS {
+    raise InvalidPattern(
+      "Compiled NFA exceeds compilation budget (\{MAX_EMIT_STEPS} steps)",
+      0,
+    )
+  }
   if prog.length() >= MAX_NFA_INSTRUCTIONS {
     raise InvalidPattern(
       "Compiled NFA exceeds instruction limit (\{MAX_NFA_INSTRUCTIONS})",
@@ -463,8 +479,12 @@ fn check_prog_limit(prog : Array[Inst]) -> Unit raise RegexError {
 }
 
 ///|
-fn emit_node(node : Node, prog : Array[Inst]) -> Unit raise RegexError {
-  check_prog_limit(prog)
+fn emit_node(
+  node : Node,
+  prog : Array[Inst],
+  steps : Ref[Int32],
+) -> Unit raise RegexError {
+  check_emit_budget(prog, steps)
   match node {
     Empty => ()
     Matcher(m) => prog.push(Consume(m))
@@ -472,48 +492,50 @@ fn emit_node(node : Node, prog : Array[Inst]) -> Unit raise RegexError {
     AnchorEnd => prog.push(AssertEnd)
     Concat(parts) =>
       for i = 0; i < parts.length(); i = i + 1 {
-        emit_node(parts[i], prog)
+        emit_node(parts[i], prog, steps)
       }
     Alt(branches) => {
       if branches.length() == 0 {
         return
       }
       if branches.length() == 1 {
-        emit_node(branches[0], prog)
+        emit_node(branches[0], prog, steps)
         return
       }
       // Build a chain of Split instructions for n-way alternation.
       let jmp_patches : Array[Int32] = []
       for i = 0; i < branches.length() - 1; i = i + 1 {
-        check_prog_limit(prog)
+        check_emit_budget(prog, steps)
         let split_idx = prog.length()
         prog.push(Split(0, 0))
         let left_start = prog.length()
-        emit_node(branches[i], prog)
+        emit_node(branches[i], prog, steps)
         let jmp_idx = prog.length()
         prog.push(Jmp(0))
         jmp_patches.push(jmp_idx)
         let right_start = prog.length()
         prog[split_idx] = Split(left_start, right_start)
       }
-      emit_node(branches[branches.length() - 1], prog)
+      emit_node(branches[branches.length() - 1], prog, steps)
       let end_pc = prog.length()
       for i = 0; i < jmp_patches.length(); i = i + 1 {
         prog[jmp_patches[i]] = Jmp(end_pc)
       }
     }
+    Repeat(Empty, _, _) => ()
+    Repeat(_, 0, Some(0)) => ()
     Repeat(inner, min_rep, max_rep) => {
       for _i = 0; _i < min_rep; _i = _i + 1 {
-        emit_node(inner, prog)
+        emit_node(inner, prog, steps)
       }
       match max_rep {
         None => {
-          check_prog_limit(prog)
+          check_emit_budget(prog, steps)
           let loop_start = prog.length()
           let split_idx = prog.length()
           prog.push(Split(0, 0))
           let body_start = prog.length()
-          emit_node(inner, prog)
+          emit_node(inner, prog, steps)
           prog.push(Jmp(loop_start))
           let after = prog.length()
           prog[split_idx] = Split(body_start, after)
@@ -521,11 +543,11 @@ fn emit_node(node : Node, prog : Array[Inst]) -> Unit raise RegexError {
         Some(max_val) => {
           let opt_count = max_val - min_rep
           for _i = 0; _i < opt_count; _i = _i + 1 {
-            check_prog_limit(prog)
+            check_emit_budget(prog, steps)
             let split_idx = prog.length()
             prog.push(Split(0, 0))
             let body_start = prog.length()
-            emit_node(inner, prog)
+            emit_node(inner, prog, steps)
             let after = prog.length()
             prog[split_idx] = Split(body_start, after)
           }
@@ -544,7 +566,8 @@ pub fn Regex::compile(pattern : String) -> Regex raise RegexError {
     raise InvalidPattern("Unexpected trailing token", parser.pos)
   }
   let program : Array[Inst] = []
-  emit_node(ast, program)
+  let steps : Ref[Int32] = Ref(0)
+  emit_node(ast, program, steps)
   program.push(Match)
   { pattern, program, has_meta: parser.has_meta, }
 }

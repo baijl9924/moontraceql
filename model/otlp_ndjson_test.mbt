@@ -51,3 +51,35 @@ test "parse_otlp_ndjson reports exact failing line number" {
     _ => fail("Expected InvalidJson with line 2")
   }
 }
+
+///|
+test "parse_otlp_json isolates per-span resourceAttributes in flat spans array" {
+  let flat =
+    #|{
+    #|  "spans": [
+    #|    { "traceId": "t1", "spanId": "s1", "name": "root", "startTimeUnixNano": 0, "endTimeUnixNano": 100, "resourceAttributes": { "service.name": "web" } },
+    #|    { "traceId": "t1", "spanId": "s2", "parentSpanId": "s1", "name": "db", "startTimeUnixNano": 10, "endTimeUnixNano": 90, "resourceAttributes": { "service.name": "postgres" } }
+    #|  ]
+    #|}
+  let store = @model.parse_otlp_json(flat)
+  let tr = store.get_trace("t1").unwrap()
+  assert_eq(tr.spans[0].service_name(), "web")
+  assert_eq(tr.spans[1].service_name(), "postgres")
+}
+
+///|
+test "parse_otlp_auto preserves InvalidSchema error on pretty-printed JSON" {
+  let bad_schema =
+    #|{
+    #|  "wrongKey": []
+    #|}
+  let res : Result[@model.TraceStore, @model.OtlpParseError] = Ok(
+    @model.parse_otlp_auto(bad_schema),
+  ) catch {
+    e => Err(e)
+  }
+  match res {
+    Err(InvalidSchema(msg)) => assert_true(msg.contains("resourceSpans"))
+    _ => fail("Expected InvalidSchema, not InvalidJson fallback")
+  }
+}

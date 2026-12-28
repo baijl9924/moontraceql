@@ -86,7 +86,7 @@ pub fn format_attr_ref(attr : AttributeRef) -> String {
     ParentIntrinsic(i) => "parent.\{format_intrinsic(i)}"
     ParentScopedAttr(scope, key) =>
       match scope {
-        Unscoped => "parent.\{format_attr_key(key)}"
+        Unscoped => "parent..\{format_attr_key(key)}"
         _ => "parent.\{format_scope_prefix(scope)}\{format_attr_key(key)}"
       }
   }

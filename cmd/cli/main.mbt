@@ -23,7 +23,21 @@ fn print_cli_usage() -> Unit {
 priv struct NativeFlags {
   mut file_path : String?
   mut json_mode : Bool
+  mut flag_error : String?
   positionals : Array[String]
+}
+
+///|
+fn fail_native_cli(json_mode : Bool, msg : String) -> Unit {
+  if json_mode {
+    let m : Map[String, Json] = Map([])
+    m["ok"] = Json::boolean(false)
+    m["error"] = Json::string(msg)
+    println(Json::object(m).stringify())
+  } else {
+    println("Error: \{msg}")
+  }
+  @env.exit(1)
 }
 
 ///|
@@ -31,6 +45,7 @@ fn parse_native_flags(args : Array[String], start : Int32) -> NativeFlags {
   let flags : NativeFlags = {
     file_path: None,
     json_mode: false,
+    flag_error: None,
     positionals: [],
   }
   let mut i = start
@@ -40,11 +55,12 @@ fn parse_native_flags(args : Array[String], start : Int32) -> NativeFlags {
       flags.json_mode = true
       i = i + 1
     } else if a == "--file" || a == "-f" {
-      if i + 1 < args.length() {
+      if i + 1 < args.length() && !args[i + 1].has_prefix("-") {
         flags.file_path = Some(args[i + 1])
         i = i + 2
       } else {
-        i = i + 1
+        flags.flag_error = Some("Flag `\{a}` requires a file path argument")
+        break
       }
     } else {
       flags.positionals.push(a)
@@ -97,11 +113,18 @@ async fn main {
   }
   let cmd = args[idx]
   let flags = parse_native_flags(args, idx + 1)
+  match flags.flag_error {
+    Some(err_msg) => {
+      fail_native_cli(flags.json_mode, err_msg)
+      return
+    }
+    None => ()
+  }
   match cmd {
     "help" | "--help" | "-h" => print_cli_usage()
     "stats" =>
       match load_store_async(flags.file_path) {
-        Err(msg) => println("Error: \{msg}")
+        Err(msg) => fail_native_cli(flags.json_mode, msg)
         Ok(store) =>
           if flags.json_mode {
             println(@tql.store_stats_to_json(store).stringify())
@@ -111,7 +134,7 @@ async fn main {
       }
     "fmt" => {
       if flags.positionals.length() == 0 {
-        println("Missing query argument.")
+        fail_native_cli(flags.json_mode, "Missing query argument.")
         return
       }
       let formatted = Ok(@tql.format_query(flags.positionals[0])) catch {
@@ -119,12 +142,12 @@ async fn main {
       }
       match formatted {
         Ok(s) => println(s)
-        Err(msg) => println(msg)
+        Err(msg) => fail_native_cli(flags.json_mode, msg)
       }
     }
     "lint" => {
       if flags.positionals.length() == 0 {
-        println("Missing query argument.")
+        fail_native_cli(flags.json_mode, "Missing query argument.")
         return
       }
       let diags = Ok(@tql.lint_query(flags.positionals[0])) catch {
@@ -141,25 +164,25 @@ async fn main {
               println(Show::to_string(list[i]))
             }
           }
-        Err(msg) => println(msg)
+        Err(msg) => fail_native_cli(flags.json_mode, msg)
       }
     }
     "query" => {
       if flags.positionals.length() == 0 {
-        println("Missing query argument.")
+        fail_native_cli(flags.json_mode, "Missing query argument.")
         return
       }
       let q = flags.positionals[0]
       let store = match load_store_async(flags.file_path) {
         Ok(s) => s
         Err(msg) => {
-          println("Error: \{msg}")
+          fail_native_cli(flags.json_mode, msg)
           return
         }
       }
       let diags : Array[@linter.Diagnostic]? = Some(@tql.lint_query(q)) catch {
         err => {
-          println(Show::to_string(err))
+          fail_native_cli(flags.json_mode, Show::to_string(err))
           return
         }
       }
@@ -167,13 +190,17 @@ async fn main {
         Some(list) =>
           if @linter.has_errors(list) {
             if flags.json_mode {
-              println(@tql.diagnostics_to_json(list).stringify())
+              let m : Map[String, Json] = Map([])
+              m["ok"] = Json::boolean(false)
+              m["diagnostics"] = @tql.diagnostics_to_json(list)
+              println(Json::object(m).stringify())
             } else {
               println("Static lint errors:")
               for i = 0; i < list.length(); i = i + 1 {
                 println("  \{Show::to_string(list[i])}")
               }
             }
+            @env.exit(1)
             return
           }
         None => ()
@@ -188,12 +215,13 @@ async fn main {
           } else {
             println(@tql.render_eval_output(out))
           }
-        Err(msg) => println(msg)
+        Err(msg) => fail_native_cli(flags.json_mode, msg)
       }
     }
     "diff" => {
       if flags.positionals.length() < 2 {
-        println(
+        fail_native_cli(
+          flags.json_mode,
           "Usage: diff [--file <path>] [--json] <baseline_trace_id> <candidate_trace_id>",
         )
         return
@@ -201,7 +229,7 @@ async fn main {
       let store = match load_store_async(flags.file_path) {
         Ok(s) => s
         Err(msg) => {
-          println("Error: \{msg}")
+          fail_native_cli(flags.json_mode, msg)
           return
         }
       }
@@ -216,15 +244,23 @@ async fn main {
             println(@tql.render_trace_diff(report))
           }
         }
-        (None, _) => println("Baseline trace `\{base_id}` not found.")
-        (_, None) => println("Candidate trace `\{cand_id}` not found.")
+        (None, _) =>
+          fail_native_cli(
+            flags.json_mode,
+            "Baseline trace `\{base_id}` not found.",
+          )
+        (_, None) =>
+          fail_native_cli(
+            flags.json_mode,
+            "Candidate trace `\{cand_id}` not found.",
+          )
       }
     }
     "waterfall" => {
       let store = match load_store_async(flags.file_path) {
         Ok(s) => s
         Err(msg) => {
-          println("Error: \{msg}")
+          fail_native_cli(flags.json_mode, msg)
           return
         }
       }
@@ -243,12 +279,10 @@ async fn main {
             println(@tql.render_critical_path(@tql.critical_path(tr)))
             println(@tql.render_waterfall(tr))
           }
-        None => println("Trace `\{target_id}` not found.")
+        None =>
+          fail_native_cli(flags.json_mode, "Trace `\{target_id}` not found.")
       }
     }
-    other => {
-      println("Unknown subcommand: \{other}")
-      print_cli_usage()
-    }
+    other => fail_native_cli(flags.json_mode, "Unknown subcommand: \{other}")
   }
 }

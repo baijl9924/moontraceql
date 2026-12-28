@@ -233,7 +233,12 @@ pub fn diff_traces(
     if cmp != 0 {
       cmp
     } else {
-      a.service_name.compare(b.service_name)
+      let svc_cmp = a.service_name.compare(b.service_name)
+      if svc_cmp != 0 {
+        svc_cmp
+      } else {
+        a.span_name.compare(b.span_name)
+      }
     }
   })
 

@@ -22,17 +22,19 @@ pub fn parse_otlp_json(input : String) -> TraceStore raise OtlpParseError {
   let root = @json.parse(input) catch {
     err => raise InvalidJson(err.to_string())
   }
+  let all_spans : Array[Span] = []
+  collect_otlp_json_spans(root, all_spans)
   let store = TraceStore::new()
-  ingest_otlp_json_node(root, store)
+  store.add_spans(all_spans)
   store
 }
 
 ///|
 /// Parses newline-delimited OpenTelemetry OTLP JSON (NDJSON, as written by the
 /// OpenTelemetry Collector file exporter). Blank lines are skipped and spans
-/// sharing a `traceId` across lines are merged and deduplicated by `spanId`.
+/// sharing a `traceId` across lines are batched once and deduplicated by `spanId`.
 pub fn parse_otlp_ndjson(input : String) -> TraceStore raise OtlpParseError {
-  let store = TraceStore::new()
+  let all_spans : Array[Span] = []
   let mut parsed_lines = 0
   let mut line_no = 0
   for raw_line in input.split("\n") {
@@ -44,7 +46,7 @@ pub fn parse_otlp_ndjson(input : String) -> TraceStore raise OtlpParseError {
     let root = @json.parse(trimmed) catch {
       err => raise InvalidJson("line \{line_no}: \{err.to_string()}")
     }
-    ingest_otlp_json_node(root, store) catch {
+    collect_otlp_json_spans(root, all_spans) catch {
       InvalidJson(msg) => raise InvalidJson("line \{line_no}: \{msg}")
       InvalidSchema(msg) => raise InvalidSchema("line \{line_no}: \{msg}")
     }
@@ -53,6 +55,8 @@ pub fn parse_otlp_ndjson(input : String) -> TraceStore raise OtlpParseError {
   if parsed_lines == 0 {
     raise InvalidSchema("NDJSON input contains no OTLP JSON records")
   }
+  let store = TraceStore::new()
+  store.add_spans(all_spans)
   store
 }
 
@@ -71,19 +75,20 @@ pub fn parse_otlp_auto(input : String) -> TraceStore raise OtlpParseError {
   }
   match parsed_single {
     Ok(store) => store
-    Err(single_err) =>
+    Err(InvalidSchema(_) as schema_err) => raise schema_err
+    Err(InvalidJson(_) as json_err) =>
       if trimmed.contains("\n") {
         parse_otlp_ndjson(trimmed)
       } else {
-        raise single_err
+        raise json_err
       }
   }
 }
 
 ///|
-fn ingest_otlp_json_node(
+fn collect_otlp_json_spans(
   root : Json,
-  store : TraceStore,
+  out : Array[Span],
 ) -> Unit raise OtlpParseError {
   match root {
     Array(batches) => {
@@ -91,36 +96,31 @@ fn ingest_otlp_json_node(
         return
       }
       for i = 0; i < batches.length(); i = i + 1 {
-        ingest_otlp_json_node(batches[i], store)
+        collect_otlp_json_spans(batches[i], out)
       }
     }
     Object(obj) =>
       match obj.get("resourceSpans") {
-        Some(Array(resource_spans)) => {
-          let all_spans : Array[Span] = []
+        Some(Array(resource_spans)) =>
           for i = 0; i < resource_spans.length(); i = i + 1 {
-            parse_resource_span(resource_spans[i], all_spans)
+            parse_resource_span(resource_spans[i], out)
           }
-          store.add_spans(all_spans)
-        }
         None =>
           match obj.get("spans") {
-            Some(Array(flat_spans)) => {
-              let all_spans : Array[Span] = []
-              let empty_res : Map[String, AttrValue] = Map([])
-              let empty_scope : Map[String, AttrValue] = Map([])
+            Some(Array(flat_spans)) =>
               for i = 0; i < flat_spans.length(); i = i + 1 {
+                // Allocate fresh maps per span so inline resourceAttributes never alias across spans.
+                let fresh_res : Map[String, AttrValue] = Map([])
+                let fresh_scope : Map[String, AttrValue] = Map([])
                 let sp = parse_span_object(
                   flat_spans[i],
-                  empty_res,
+                  fresh_res,
                   "",
                   "",
-                  empty_scope,
+                  fresh_scope,
                 )
-                all_spans.push(sp)
+                out.push(sp)
               }
-              store.add_spans(all_spans)
-            }
             _ =>
               raise InvalidSchema(
                 "Expected top-level `resourceSpans` or `spans` array",

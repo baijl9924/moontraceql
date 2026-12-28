@@ -42,3 +42,10 @@ test "Regex::compile rejects nested quantifier bombs cleanly" {
     _ => fail("Expected InvalidPattern for quantifier bomb")
   }
 }
+
+///|
+test "Regex::compile folds zero-width nested quantifier bombs cleanly without hang" {
+  let re = @regex.Regex::compile("(((a{0}){1000}){1000}){1000}")
+  assert_true(re.instruction_count() <= 4)
+  assert_true(re.is_match("anything"))
+}

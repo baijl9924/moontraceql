@@ -138,3 +138,29 @@ test "compute_critical_path is deterministic regardless of overlapping child ord
   assert_eq(cp1.service_breakdown[0].service_name, "worker")
   assert_eq(cp1.service_breakdown[0].self_time_ns, 300_000_000L)
 }
+
+///|
+test "compute_critical_path handles cyclic parentSpanId graphs without stack overflow" {
+  let a = @model.Span::new(
+    trace_id="t-cyc",
+    span_id="a",
+    parent_span_id="b",
+    name="op-a",
+    start_time_unix_nano=0L,
+    end_time_unix_nano=100_000_000L,
+    resource_attrs={ "service.name": Str("svc-a") },
+  )
+  let b = @model.Span::new(
+    trace_id="t-cyc",
+    span_id="b",
+    parent_span_id="a",
+    name="op-b",
+    start_time_unix_nano=10_000_000L,
+    end_time_unix_nano=90_000_000L,
+    resource_attrs={ "service.name": Str("svc-b") },
+  )
+  let tr = @model.Trace::from_spans("t-cyc", [a, b])
+  let cp = @engine.compute_critical_path(tr)
+  assert_eq(cp.trace_id, "t-cyc")
+  assert_true(cp.critical_span_ids.length() >= 1)
+}

@@ -238,20 +238,41 @@ function applyTheme(mode) {
   document.getElementById("theme-toggle").textContent = label;
 }
 
+function updatePresetPressedState() {
+  const buttons = document.querySelectorAll("#preset-bar .preset-chip");
+  for (const btn of buttons) {
+    btn.setAttribute(
+      "aria-pressed",
+      btn.getAttribute("data-preset-id") === state.activePreset ? "true" : "false",
+    );
+  }
+}
+
 function renderPresets() {
   const bar = document.getElementById("preset-bar");
+  const existing = bar.querySelectorAll(".preset-chip");
+  if (existing.length === PRESETS.length) {
+    for (let i = 0; i < PRESETS.length; i += 1) {
+      const preset = PRESETS[i];
+      const btn = existing[i];
+      btn.textContent = state.lang === "zh" ? preset.labelZh : preset.labelEn;
+      btn.setAttribute("aria-pressed", state.activePreset === preset.id ? "true" : "false");
+    }
+    return;
+  }
   clearNode(bar);
   for (const preset of PRESETS) {
     const btn = el("button", {
       type: "button",
       className: "preset-chip",
+      "data-preset-id": preset.id,
       "aria-pressed": state.activePreset === preset.id ? "true" : "false",
       textContent: state.lang === "zh" ? preset.labelZh : preset.labelEn,
     });
     btn.addEventListener("click", () => {
       state.activePreset = preset.id;
       document.getElementById("query-input").value = preset.query;
-      renderPresets();
+      updatePresetPressedState();
       runCurrentQuery();
     });
     bar.appendChild(btn);
@@ -306,7 +327,15 @@ function populateTraceSelectors(traces) {
   } else if (ids.length >= 2) {
     baseSelect.value = ids[0];
     candSelect.value = ids[1];
+  } else if (ids.length === 1) {
+    baseSelect.value = ids[0];
+    candSelect.value = ids[0];
   }
+
+  const checkoutBtn = document.getElementById("btn-diff-checkout");
+  const agentBtn = document.getElementById("btn-diff-agent");
+  checkoutBtn.disabled = !(ids.includes("tr-checkout-200") && ids.includes("tr-checkout-502"));
+  agentBtn.disabled = !(ids.includes("tr-agent-fast") && ids.includes("tr-agent-n-plus-one"));
 }
 
 function renderDiagnostics(diags) {
@@ -432,7 +461,8 @@ function renderQueryOutput(analysis) {
       return;
     }
 
-    for (const tr of result.traces) {
+    for (let trIdx = 0; trIdx < result.traces.length; trIdx += 1) {
+      const tr = result.traces[trIdx];
       const card = el("div", { className: "trace-card" });
       const inspectBtn = el("button", {
         type: "button",
@@ -487,7 +517,7 @@ function renderQueryOutput(analysis) {
       ]);
       card.appendChild(
         makeResponsiveTable(
-          `caption-trace-${tr.trace_id}`,
+          `caption-trace-${trIdx}`,
           `Matched spans in ${tr.trace_id}`,
           headers,
           rowsData,
@@ -584,6 +614,12 @@ function renderSpanInspector(span) {
     ["offset", span.offset_formatted],
     ["duration", span.duration_formatted],
     ["euler [L, R]", `[${span.nested_set_left}, ${span.nested_set_right}] (depth=${span.depth})`],
+    [
+      "instrumentation",
+      span.instrumentation_name
+        ? `${span.instrumentation_name}${span.instrumentation_version ? `@${span.instrumentation_version}` : ""}`
+        : "(none)",
+    ],
     ["statusMessage", span.status_message || "(none)"],
   ];
   for (const [k, v] of pairs) {
@@ -617,6 +653,21 @@ function renderSpanInspector(span) {
         el("p", {
           className: "field-hint mono",
           textContent: `+${ev.time_since_start_formatted} ${ev.name}${attrs ? ` (${attrs})` : ""}`,
+        }),
+      );
+    }
+  }
+
+  if (span.links && span.links.length > 0) {
+    body.appendChild(el("strong", { textContent: `Links (${span.links.length})` }));
+    for (const lk of span.links) {
+      const attrs = Object.entries(lk.attributes || {})
+        .map(([k, v]) => `${k}=${v}`)
+        .join(", ");
+      body.appendChild(
+        el("p", {
+          className: "field-hint mono",
+          textContent: `${lk.trace_id}:${lk.span_id}${attrs ? ` (${attrs})` : ""}`,
         }),
       );
     }
@@ -676,6 +727,7 @@ function renderWaterfallForTrace(traceId) {
       {
         type: "button",
         className: "span-row-btn",
+        "data-span-id": sp.span_id,
         "aria-pressed": state.selectedSpanId === sp.span_id ? "true" : "false",
       },
       [
@@ -689,7 +741,13 @@ function renderWaterfallForTrace(traceId) {
     );
     rowBtn.addEventListener("click", () => {
       state.selectedSpanId = sp.span_id;
-      renderWaterfallForTrace(traceId);
+      for (const btn of timeline.querySelectorAll(".span-row-btn")) {
+        btn.setAttribute(
+          "aria-pressed",
+          btn.getAttribute("data-span-id") === sp.span_id ? "true" : "false",
+        );
+      }
+      renderSpanInspector(sp);
     });
     timeline.appendChild(rowBtn);
   }
@@ -919,9 +977,7 @@ function runCurrentQuery() {
   if (!analysis.ok) {
     errBanner.textContent = analysis.error;
     errBanner.hidden = false;
-    if (analysis.diagnostics) {
-      renderDiagnostics(analysis.diagnostics);
-    }
+    renderDiagnostics(analysis.diagnostics || []);
     announce("Query parse or evaluation error.");
     return;
   }
@@ -1028,14 +1084,28 @@ function init() {
 
   document.getElementById("btn-run-diff").addEventListener("click", runDiff);
   document.getElementById("btn-diff-checkout").addEventListener("click", () => {
-    document.getElementById("diff-base-select").value = "tr-checkout-200";
-    document.getElementById("diff-cand-select").value = "tr-checkout-502";
-    runDiff();
+    const baseSel = document.getElementById("diff-base-select");
+    const candSel = document.getElementById("diff-cand-select");
+    if (
+      [...baseSel.options].some((o) => o.value === "tr-checkout-200") &&
+      [...candSel.options].some((o) => o.value === "tr-checkout-502")
+    ) {
+      baseSel.value = "tr-checkout-200";
+      candSel.value = "tr-checkout-502";
+      runDiff();
+    }
   });
   document.getElementById("btn-diff-agent").addEventListener("click", () => {
-    document.getElementById("diff-base-select").value = "tr-agent-fast";
-    document.getElementById("diff-cand-select").value = "tr-agent-n-plus-one";
-    runDiff();
+    const baseSel = document.getElementById("diff-base-select");
+    const candSel = document.getElementById("diff-cand-select");
+    if (
+      [...baseSel.options].some((o) => o.value === "tr-agent-fast") &&
+      [...candSel.options].some((o) => o.value === "tr-agent-n-plus-one")
+    ) {
+      baseSel.value = "tr-agent-fast";
+      candSel.value = "tr-agent-n-plus-one";
+      runDiff();
+    }
   });
 
   document.getElementById("btn-apply-data").addEventListener("click", () => {

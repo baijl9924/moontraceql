@@ -47,6 +47,7 @@ pub fn compute_critical_path(trace : @model.Trace) -> CriticalPathReport {
   let self_times : Map[Int32, Int64] = Map([])
   let visited_order : Array[Int32] = []
   let on_path : Map[Int32, Bool] = Map([])
+  let visiting : Map[Int32, Bool] = Map([])
 
   fn add_self_time(idx : Int32, delta : Int64) -> Unit {
     if !on_path.contains(idx) {
@@ -62,6 +63,10 @@ pub fn compute_critical_path(trace : @model.Trace) -> CriticalPathReport {
   }
 
   fn walk(idx : Int32, win_start : Int64, win_end : Int64) -> Unit {
+    if visiting.contains(idx) {
+      return
+    }
+    visiting[idx] = true
     let sp = trace.spans[idx]
     let eff_start = if sp.start_time_unix_nano > win_start {
       sp.start_time_unix_nano
@@ -75,6 +80,7 @@ pub fn compute_critical_path(trace : @model.Trace) -> CriticalPathReport {
     }
     if eff_end <= eff_start {
       add_self_time(idx, 0L)
+      visiting.remove(idx)
       return
     }
     add_self_time(idx, 0L)
@@ -87,6 +93,9 @@ pub fn compute_critical_path(trace : @model.Trace) -> CriticalPathReport {
       let mut best_start = cursor
       for i = 0; i < children.length(); i = i + 1 {
         let cidx = children[i]
+        if visiting.contains(cidx) {
+          continue
+        }
         let csp = trace.spans[cidx]
         let c_start = if csp.start_time_unix_nano < eff_start {
           eff_start
@@ -131,6 +140,7 @@ pub fn compute_critical_path(trace : @model.Trace) -> CriticalPathReport {
       }
       cursor = clamped_start
     }
+    visiting.remove(idx)
   }
 
   let root = trace.spans[trace.root_index]

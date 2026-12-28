@@ -34,12 +34,31 @@ fn print_usage() -> Unit {
 priv struct CliFlags {
   mut file_path : String?
   mut json_mode : Bool
+  mut flag_error : String?
   positionals : Array[String]
 }
 
 ///|
+fn fail_cli(json_mode : Bool, msg : String) -> Unit {
+  if json_mode {
+    let m : Map[String, Json] = Map([])
+    m["ok"] = Json::boolean(false)
+    m["error"] = Json::string(msg)
+    println(Json::object(m).stringify())
+  } else {
+    println("Error: \{msg}")
+  }
+  @env.exit(1)
+}
+
+///|
 fn parse_flags(args : Array[String], start : Int32) -> CliFlags {
-  let flags : CliFlags = { file_path: None, json_mode: false, positionals: [], }
+  let flags : CliFlags = {
+    file_path: None,
+    json_mode: false,
+    flag_error: None,
+    positionals: [],
+  }
   let mut i = start
   while i < args.length() {
     let a = args[i]
@@ -47,11 +66,12 @@ fn parse_flags(args : Array[String], start : Int32) -> CliFlags {
       flags.json_mode = true
       i = i + 1
     } else if a == "--file" || a == "-f" {
-      if i + 1 < args.length() {
+      if i + 1 < args.length() && !args[i + 1].has_prefix("-") {
         flags.file_path = Some(args[i + 1])
         i = i + 2
       } else {
-        i = i + 1
+        flags.flag_error = Some("Flag `\{a}` requires a file path argument")
+        break
       }
     } else {
       flags.positionals.push(a)
@@ -207,12 +227,19 @@ fn main {
   }
   let cmd = args[idx]
   let flags = parse_flags(args, idx + 1)
+  match flags.flag_error {
+    Some(err_msg) => {
+      fail_cli(flags.json_mode, err_msg)
+      return
+    }
+    None => ()
+  }
   match cmd {
     "demo" => run_demo()
     "help" | "--help" | "-h" => print_usage()
     "stats" =>
       match load_store(flags.file_path) {
-        Err(msg) => println("Error: \{msg}")
+        Err(msg) => fail_cli(flags.json_mode, msg)
         Ok(store) =>
           if flags.json_mode {
             println(@tql.store_stats_to_json(store).stringify())
@@ -222,7 +249,8 @@ fn main {
       }
     "fmt" => {
       if flags.positionals.length() == 0 {
-        println(
+        fail_cli(
+          flags.json_mode,
           "Missing query argument. Example: moon run cmd/main -- fmt '{ status = error }'",
         )
         return
@@ -233,12 +261,13 @@ fn main {
       }
       match formatted {
         Ok(s) => println(s)
-        Err(msg) => println(msg)
+        Err(msg) => fail_cli(flags.json_mode, msg)
       }
     }
     "lint" => {
       if flags.positionals.length() == 0 {
-        println(
+        fail_cli(
+          flags.json_mode,
           "Missing query argument. Example: moon run cmd/main -- lint '{ .service.name =~ \".*\" }'",
         )
         return
@@ -256,12 +285,13 @@ fn main {
               println(Show::to_string(list[i]))
             }
           }
-        Err(msg) => println(msg)
+        Err(msg) => fail_cli(flags.json_mode, msg)
       }
     }
     "query" => {
       if flags.positionals.length() == 0 {
-        println(
+        fail_cli(
+          flags.json_mode,
           "Missing query argument. Example: moon run cmd/main -- query '{ status = error }'",
         )
         return
@@ -270,13 +300,13 @@ fn main {
       let store = match load_store(flags.file_path) {
         Ok(s) => s
         Err(msg) => {
-          println("Error: \{msg}")
+          fail_cli(flags.json_mode, msg)
           return
         }
       }
       let diags : Array[@linter.Diagnostic]? = Some(@tql.lint_query(q)) catch {
         err => {
-          println(Show::to_string(err))
+          fail_cli(flags.json_mode, Show::to_string(err))
           return
         }
       }
@@ -284,13 +314,17 @@ fn main {
         Some(list) =>
           if @linter.has_errors(list) {
             if flags.json_mode {
-              println(@tql.diagnostics_to_json(list).stringify())
+              let m : Map[String, Json] = Map([])
+              m["ok"] = Json::boolean(false)
+              m["diagnostics"] = @tql.diagnostics_to_json(list)
+              println(Json::object(m).stringify())
             } else {
               println("Static lint errors:")
               for i = 0; i < list.length(); i = i + 1 {
                 println("  \{Show::to_string(list[i])}")
               }
             }
+            @env.exit(1)
             return
           }
         None => ()
@@ -305,12 +339,13 @@ fn main {
           } else {
             println(@tql.render_eval_output(out))
           }
-        Err(msg) => println(msg)
+        Err(msg) => fail_cli(flags.json_mode, msg)
       }
     }
     "diff" => {
       if flags.positionals.length() < 2 {
-        println(
+        fail_cli(
+          flags.json_mode,
           "Usage: moon run cmd/main -- diff [--file <path>] [--json] <baseline_trace_id> <candidate_trace_id>",
         )
         return
@@ -318,7 +353,7 @@ fn main {
       let store = match load_store(flags.file_path) {
         Ok(s) => s
         Err(msg) => {
-          println("Error: \{msg}")
+          fail_cli(flags.json_mode, msg)
           return
         }
       }
@@ -333,15 +368,17 @@ fn main {
             println(@tql.render_trace_diff(report))
           }
         }
-        (None, _) => println("Baseline trace `\{base_id}` not found.")
-        (_, None) => println("Candidate trace `\{cand_id}` not found.")
+        (None, _) =>
+          fail_cli(flags.json_mode, "Baseline trace `\{base_id}` not found.")
+        (_, None) =>
+          fail_cli(flags.json_mode, "Candidate trace `\{cand_id}` not found.")
       }
     }
     "waterfall" => {
       let store = match load_store(flags.file_path) {
         Ok(s) => s
         Err(msg) => {
-          println("Error: \{msg}")
+          fail_cli(flags.json_mode, msg)
           return
         }
       }
@@ -360,17 +397,9 @@ fn main {
             println(@tql.render_critical_path(@tql.critical_path(tr)))
             println(@tql.render_waterfall(tr))
           }
-        None => {
-          println("Trace `\{target_id}` not found. Available traces:")
-          for i = 0; i < store.traces.length(); i = i + 1 {
-            println("  - \{store.traces[i].trace_id}")
-          }
-        }
+        None => fail_cli(flags.json_mode, "Trace `\{target_id}` not found.")
       }
     }
-    other => {
-      println("Unknown subcommand: \{other}")
-      print_usage()
-    }
+    other => fail_cli(flags.json_mode, "Unknown subcommand: \{other}")
   }
 }
