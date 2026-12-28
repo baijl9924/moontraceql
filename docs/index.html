@@ -57,7 +57,7 @@
           <strong class="kpi-value kpi-err" id="kpi-errors">-</strong>
         </div>
         <div class="kpi-card">
-          <span class="kpi-label" data-i18n="kpiLatency">Engine Time</span>
+          <span class="kpi-label" data-i18n="kpiLatency">Eval / Total</span>
           <strong class="kpi-value" id="kpi-latency">-</strong>
         </div>
       </div>
@@ -65,7 +65,10 @@
 
     <section class="query-workbench" aria-labelledby="query-section-heading">
       <div class="section-head">
-        <h2 id="query-section-heading" data-i18n="queryHeading">TraceQL v2 Query &amp; Presets</h2>
+        <div class="toolbar-actions">
+          <h2 id="query-section-heading" data-i18n="queryHeading">TraceQL v2 Query &amp; Presets</h2>
+          <span class="badge badge-warn" id="stale-badge" hidden data-i18n="staleBadge">Edited · press Run</span>
+        </div>
         <div class="toolbar-actions">
           <button type="button" class="btn btn-secondary" id="btn-format" data-i18n="btnFormat">Format</button>
           <button type="button" class="btn btn-primary" id="btn-run" data-i18n="btnRun">Run Query</button>
@@ -77,7 +80,7 @@
       <div class="editor-group">
         <label for="query-input" class="field-label" data-i18n="queryLabel">TraceQL Expression</label>
         <p id="query-hint" class="field-hint" data-i18n="queryHint">
-          Press Ctrl/Cmd + Enter to execute. Supports 18 intrinsics, 6 attribute scopes, parent.*, 12 structural operators, aggregates, and 8 TraceQL Metrics functions.
+          Press Ctrl/Cmd + Enter to execute. Supports Tempo 2.9.x span:/trace: intrinsics, 6 attribute scopes, parent.*, 15 structural operators (including &amp;&gt;&gt; bilateral &amp; negated), aggregates, and snapshot TraceQL Metrics.
         </p>
         <textarea
           id="query-input"
@@ -87,6 +90,11 @@
           autocomplete="off"
           aria-describedby="query-hint"
         ></textarea>
+      </div>
+
+      <div id="finding-banner" class="finding-banner" hidden>
+        <p id="finding-text" class="finding-text"></p>
+        <button type="button" class="btn btn-secondary" id="btn-finding-waterfall" data-i18n="btnOpenWaterfall">Open Waterfall</button>
       </div>
 
       <div id="error-banner" class="alert-banner" role="alert" hidden></div>
@@ -138,6 +146,7 @@
           <div class="waterfall-layout">
             <div class="waterfall-main">
               <h3 data-i18n="cpHeading">Critical-Path Bottleneck Breakdown</h3>
+              <div id="cp-quality-notes" class="quality-notes" hidden></div>
               <div id="cp-breakdown" class="cp-bars"></div>
 
               <h3 data-i18n="timelineHeading">Interactive Span Timeline</h3>
@@ -199,14 +208,18 @@
               aria-describedby="otlp-hint"
             ></textarea>
             <div class="toolbar-actions">
+              <label class="checkbox-label">
+                <input type="checkbox" id="strict-otlp-toggle">
+                <span data-i18n="strictIds">Strict OTLP IDs (32/16 hex)</span>
+              </label>
               <button type="button" class="btn btn-primary" id="btn-apply-data" data-i18n="btnApplyData">Parse &amp; Re-Index Store</button>
             </div>
           </div>
 
           <div class="subpanel">
             <div class="subpanel-head">
-              <h3 data-i18n="redosHeading">Thompson NFA ReDoS Immunity Lab</h3>
-              <span class="badge badge-ok" data-i18n="redosBadge">Guaranteed O(n*m)</span>
+              <h3 data-i18n="redosHeading">Thompson NFA Regex Scaling Lab</h3>
+              <span class="badge badge-ok" data-i18n="redosBadge">Bounded NFA</span>
             </div>
             <p class="field-hint" data-i18n="redosDesc">
               Classic Cox pathological regex <code>(a?){n}a{n}</code> matched against <code>a^n</code> and rejected on <code>a^(n-1)b</code>. Backtracking engines hang exponentially around n=25; MoonTraceQL executes linearly inside MoonBit's NFA VM.

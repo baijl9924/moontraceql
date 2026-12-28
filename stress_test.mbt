@@ -92,30 +92,46 @@ test "scale stress: 1,000+ spans structural queries, critical path, and metrics"
   assert_eq(store.trace_count(), 10)
   assert_eq(store.span_count(), 1020)
 
-  // Traces with t = 0, 3, 6, 9 have error leaf under api-gateway -> 4 traces
+  // Traces with t = 0, 3, 6, 9 have error leaf under api-gateway -> 4 traces, 1 RHS leaf each
   match
     @moontraceql.execute(
-      store, "{ resource.service.name = \"api-gateway\" } >> { resource.service.name = \"postgres-shard\" && status = error }",
+      store, "{ resource.service.name = \"api-gateway\" } >> { resource.service.name = \"postgres-shard\" && status = error } | count() = 1",
     ) {
-    TraceResults(traces) => assert_eq(traces.length(), 4)
+    TraceResults(traces) => {
+      assert_eq(traces.length(), 4)
+      assert_eq(traces[0].matched_span_ids, ["l-0-9-0"])
+    }
     _ => fail("Expected TraceResults")
   }
 
-  // Negated structural query returns the remaining 6 healthy traces
+  // Negated structural !<< returns the remaining 6 healthy gateway spans (RHS) with NO error descendants
   match
     @moontraceql.execute(
-      store, "{ resource.service.name = \"api-gateway\" } !>> { status = error }",
+      store, "{ status = error } !<< { resource.service.name = \"api-gateway\" }",
     ) {
-    TraceResults(traces) => assert_eq(traces.length(), 6)
+    TraceResults(traces) => {
+      assert_eq(traces.length(), 6)
+      assert_eq(traces[0].matched_span_ids, ["r-1"])
+    }
     _ => fail("Expected TraceResults")
   }
 
-  // P95 duration metrics across all 4 services
+  // P95 duration metrics across all 4 services with exact value verification
   match
     @moontraceql.execute(
       store, "{} | quantile_over_time(duration, 0.95) by (resource.service.name)",
     ) {
-    MetricResults(m) => assert_eq(m.series.length(), 4)
+    MetricResults(m) => {
+      assert_eq(m.series.length(), 4)
+      let by_svc : Map[String, String] = Map([])
+      for i = 0; i < m.series.length(); i = i + 1 {
+        by_svc[m.series[i].labels[0].1] = m.series[i].formatted_value
+      }
+      assert_eq(by_svc.get("api-gateway"), Some("1.2s"))
+      assert_eq(by_svc.get("agent-orchestrator"), Some("1.13s"))
+      assert_eq(by_svc.get("worker-pool"), Some("85ms"))
+      assert_eq(by_svc.get("postgres-shard"), Some("54ms"))
+    }
     _ => fail("Expected MetricResults")
   }
 

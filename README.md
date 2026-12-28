@@ -1,113 +1,120 @@
-# MoonTraceQL (`baijl9924/moontraceql`)
+# MoonTraceQL (`baijl9924/moontraceql`, v0.2.0)
 
-Pure-MoonBit OpenTelemetry TraceQL v2 query engine, static linter, formatter, linear-time Thompson NFA regex engine, OTLP JSON/NDJSON store, critical-path analyzer, trace latency diff tool, CLI, and browser playground. Zero external dependencies, compiling cleanly to WasmGC, Wasm, JavaScript, and Native.
+Pure-MoonBit OpenTelemetry TraceQL v2 query engine (Tempo 2.9.x reference subset), static semantic validator/linter, lossless canonical formatter, bounded Thompson NFA regex engine, OTLP JSON/NDJSON store, critical-path analyzer, trace latency diff tool, CLI, and browser playground. Zero external dependencies beyond `moonbitlang/core`, compiling to `wasm-gc`, `wasm`, `js`, and `native`.
 
-Live interactive browser playground (compiled directly from MoonBit source to client-side ESM JS):
+Live interactive browser playground (compiled from MoonBit `web/` to client-side ESM JS):
 https://baijl9924.github.io/moontraceql/
 
-## Why MoonTraceQL
+## Try It in One Command
 
-In OpenTelemetry observability and AI Agent (OpenTelemetry GenAI / MCP) debugging, Grafana Tempo TraceQL is the standard language for querying distributed call trees. MoonTraceQL fills the Traces/TraceQL gap in the MoonBit observability ecosystem without requiring a backend cluster or any external dependency beyond `moonbitlang/core`:
+Problem: Given an OpenTelemetry Collector NDJSON export containing checkout failures and AI Agent MCP tool calls (`examples/collector_export.ndjson`), isolate the single failing PostgreSQL leaf span beneath `api-gateway` and verify there is exactly 1 matching span per trace.
 
-- Zero external dependencies and zero C FFI, targeting `wasm-gc`, `wasm`, `js`, and `native`.
-- Full TraceQL v2 query coverage: 18 intrinsics, 6 attribute scopes (`.`, `span.`, `resource.`, `event.`, `link.`, `instrumentation.`), `parent.*` (both `parent.attr` and `parent..attr`), 12 structural operators (`>>`, `>`, `<<`, `<`, `~`, their negated forms, `&&`, `||`), pipeline aggregates (`count`, `avg`, `min`, `max`, `sum`, `by`, `coalesce`, `select`), and 8 TraceQL Metrics operators (`rate`, `count_over_time`, `avg_over_time`, `min_over_time`, `max_over_time`, `sum_over_time`, `quantile_over_time`, `histogram_over_time`).
-- O(1) Euler-tour tree index (`nestedSetLeft`, `nestedSetRight`) for fast ancestor/descendant joins.
-- Linear-time Thompson NFA regex VM (`O(n*m)`) with compile-time instruction limit to prevent ReDoS and quantifier bombs.
-- OTLP/JSON, JSON batch array, and OpenTelemetry Collector NDJSON ingestion (`parse_otlp_auto`, `parse_otlp_ndjson`) with `spanId` deduplication across merged batches.
-- Distributed trace latency diff (`diff_traces`) highlighting critical-path service shifts, operation regressions, and N+1 call amplification.
-- Static semantic validator and Grafana Tempo style performance linter (`E001-E006`, `W001-W006`, `H001`).
-- Interactive browser playground (`web/` + `docs/`) running the real MoonBit-compiled JS engine offline with zero CDN dependencies.
+```bash
+moon run --target native cmd/cli -- query --file examples/collector_export.ndjson \
+  '{ resource.service.name = "api-gateway" } >> { span.db.system = "postgresql" && span:status = error } | count() = 1 | select(resource.service.name, name, span:duration)'
+```
+
+Verifiable output:
+
+```text
+Matched 1 trace(s):
+  [1] trace=tr-checkout-502 root=api-gateway:POST /api/v2/checkout total=620ms matched_spans=1
+      - span=db-01 (postgres-ledger:SELECT ledger_balance) dur=440ms status=error | resource.service.name=postgres-ledger, name=SELECT ledger_balance, duration=440ms
+```
+
+To also return the ancestor context span (`gw-01`), use the Tempo 2.9.x bilateral union operator `&>>` (`{ ... } &>> { ... } | count() = 2`).
+
+## Tempo 2.9.x Compatibility & Limitations
+
+MoonTraceQL implements a clean-room subset of Grafana Tempo 2.9.x TraceQL and OpenTelemetry OTLP/JSON. Known boundaries are listed explicitly below:
+
+| Area | Implemented Behavior | Current Limitation / Difference |
+| :--- | :--- | :--- |
+| Structural operators | Standard (`>>`, `>`, `<<`, `<`, `~`) and negated (`!>>`, `!>`, `!<<`, `!<`, `!~`) filter and return RHS spans only; bilateral union (`&>>`, `&>`, `&<<`, `&<`, `&~`) returns participating spans from both sides. All 15 run in `O(N)` per trace via precomputed Euler-tour order, `parent_index`, and sibling parent buckets. | Logical `&&` combines matched spansets across a trace rather than performing multi-tuple joins. |
+| Regex (`=~`, `!~`) | Full-string anchored match (`^...$`) matching Tempo/PromQL defaults; use `.*foo.*` for substring matching. Bounded Thompson NFA (`MAX_PATTERN_LEN=4096`, `MAX_GROUP_DEPTH=64`, `MAX_NFA_INSTRUCTIONS=8192`, `MAX_EMIT_STEPS=16384`) without exponential backtracking. | Practical RE2 subset: ASCII-only `(?i)` case folding, no backreferences or lookaround assertions, linear-scan character ranges. |
+| Intrinsics & scopes | 20 intrinsics including `span:*` (`span:status`, `span:duration`, `span:name`, `span:kind`, `span:id`, `span:statusMessage`, `span:nestedSetLeft`, `span:nestedSetRight`, `span:childCount`, `span:parent`), `trace:*` (`trace:id`, `trace:duration`, `trace:rootName`, `trace:rootService`), `event:*`, `link:*`, `instrumentation:*`, 6 attribute scopes, and `parent.*` / `parent..attr`. | Status and kind intrinsics are strictly typed enums (`error`, `ok`, `unset`; `server`, `client`, etc.); comparing `status = "ERROR"` is rejected by static lint `E003`. |
+| Metrics pipeline | Snapshot store aggregation (`mode: "snapshot"`) for `rate`, `count_over_time`, `avg_over_time`, `min_over_time`, `max_over_time`, `sum_over_time`, multi-quantile `quantile_over_time(attr, p1, p2, ...)`, and fixed-bucket `histogram_over_time`. Distinguishes `sample_count` (valid numeric samples) from `matched_span_count`, returning `null` / `N/A` instead of `0` when all spans miss the attribute. Length-prefixed group-by keys prevent delimiter collisions. | Snapshot over the loaded store window; time-bucketed range queries (`start`, `end`, `step`) are tracked in Issue `#5`. |
+| Formatter & validator | Lossless exact integer duration formatting (`619999us` stays `619999us`) and right-associative `^` parenthesization (`(2 ^ 3) ^ 2`). Unified `execute()` runs `parse -> lint -> eval`, rejecting `E001-E006`. CLI `lint` exits 1 on Error diagnostics. | Explicit `execute_unchecked()` skips lint warnings/type checks while still enforcing engine pipeline invariants. |
+| OTLP/JSON & NDJSON | Parses `ExportTraceServiceRequest`, batch arrays, flat `spans`, and Collector NDJSON (`parse_otlp_auto`). Normalizes IDs to lowercase, rejects all-zero `traceId`/`spanId`, preserves exact `int64` via `@json.parse(..., preserve_number_repr=true)`, preserves `arrayValue`, `kvlistValue`, and `bytesValue`, reports field paths on malformed known fields, and ignores unknown forward-compatible fields. JSON export serializes `int64` outside IEEE-754 safe range (`[-2^53+1, 2^53-1]`) as decimal strings. | Lenient mode (default) allows readable short demo IDs; pass `strict=true` or `--strict` to enforce W3C/OTLP 32-hex `traceId` and 16-hex `spanId` validation (verified against `examples/otel_collector_strict.json`). |
+| Critical path | Inferred from parent-child wall-clock interval overlap via `O(k log k)` sorted-child backward sweep. Reports `root_count`, `orphan_count`, `clock_skew_count`, `attributed_duration_ns`, `unattributed_duration_ns`, and data quality notes. | Wall-clock overlap inference cannot prove causal blocking across asynchronous queues or uninstrumented work. |
 
 ## Architecture
 
 | Package | Responsibility |
 | :--- | :--- |
-| `model` | OpenTelemetry `Span`/`Trace`/`TraceStore` model, Euler-tour index, OTLP/JSON and Collector NDJSON decoder with `spanId` dedup |
-| `regex` | Linear-time Thompson NFA regex engine (`O(n*m)`, ReDoS-proof, instruction-bounded, UTF-8, `(?i)`) |
-| `lexer` | Source-spanned TraceQL v2 lexer with compound durations (`1m30s`, `250us`) and diagnostics |
-| `ast` | TraceQL v2 AST and lossless canonical formatter (`format_query`) |
+| `model` | OpenTelemetry `Span`/`Trace`/`TraceStore` model, iterative Euler-tour index (`dfs_order`, `nestedSetLeft`/`Right`), strict/lenient OTLP JSON & Collector NDJSON decoder |
+| `regex` | Bounded Thompson NFA regex engine (explicit-stack epsilon closure, instruction/depth/length limits) |
+| `lexer` | Source-spanned TraceQL v2 lexer (compound durations, `&>>`/`&>`/`&<<`/`&<`/`&~`, `span:`/`trace:` identifiers) |
+| `ast` | TraceQL v2 AST and lossless canonical formatter (`format_query`, `format_duration_exact`) |
 | `parser` | Recursive-descent + Pratt parser with `^~~~` caret error diagnostics |
-| `linter` | Static type checking, regex pre-validation, and Tempo-style performance lints (`E001-E006`, `W001-W006`, `H001`) |
-| `engine` | Spanset evaluator, structural joins, aggregates, TraceQL Metrics, critical-path analyzer, ASCII waterfall, and trace diff |
-| `cmd/main` | Cross-target CLI (`demo`, `stats`, `query`, `diff`, `lint`, `fmt`, `waterfall`, `--json`, plus `--file` on JS) |
-| `cmd/cli` | Native/Wasm file CLI using stdlib `moonbitlang/core/async/fs` for local OTLP JSON and NDJSON files |
-| `web` | MoonBit `foreign_library` (`#export_name`) compiled to ESM JS powering the `docs/` interactive browser playground |
+| `linter` | Static type checking, regex pre-validation, and Tempo-style lints (`E001-E006`, `W001-W006`, `H001`) |
+| `engine` | Linear `O(N)` structural joins, aggregates, snapshot TraceQL Metrics, critical-path analyzer, ASCII waterfall, and trace diff |
+| `cmd/main` | Cross-target CLI (`demo`, `stats`, `query`, `diff`, `lint`, `fmt`, `waterfall`, `--strict`, `--json`, `--file` on JS) |
+| `cmd/cli` | Native/Wasm file CLI using stdlib `moonbitlang/core/async/fs` (zero C FFI) |
+| `web` | MoonBit `foreign_library` (`#export_name`) with cached `TraceStore`, single-pass AST reuse, and on-demand waterfall JSON powering `docs/` |
 
-## Quick Start
+## Installation & Local Verification
 
-Run the built-in showcase (microservices checkout regression + AI Agent MCP guardrail and N+1 detection):
-
-```bash
-moon run cmd/main -- demo
-```
-
-Query or diff local OTLP JSON / Collector NDJSON files using the native async/fs CLI (or `--target js cmd/main`):
+Requires the MoonBit toolchain (`moon` / `moonc v1.0.0-rc3+`). Clone and verify locally:
 
 ```bash
-moon run --target native cmd/cli -- stats --file examples/collector_export.ndjson
-moon run --target native cmd/cli -- diff --file examples/collector_export.ndjson tr-agent-fast tr-agent-n-plus-one
-moon run --target native cmd/cli -- query --file examples/collector_export.ndjson --json '{ resource.service.name = "mcp-search-server" } | count() >= 3'
-```
+git clone https://github.com/baijl9924/moontraceql.git
+cd moontraceql
 
-Run static linting, formatting, and critical-path waterfalls:
-
-```bash
-moon run cmd/main -- lint '{ .service.name =~ ".*" } >> {} >> { duration > "slow" }'
-moon run cmd/main -- fmt '{resource.service.name="api"&&duration>100ms}>>{status=error}|count()>=1'
-moon run cmd/main -- waterfall tr-checkout-502
-```
-
-Build the browser playground engine locally:
-
-```bash
-moon build --deny-warn --target js --release --strip web
-cp _build/js/release/build/web/web.js docs/moontraceql_engine.js
-```
-
-Run all tests across all 4 targets and release benchmarks:
-
-```bash
-moon check --deny-warn
+# Format check, static check, and full test suite across all 4 targets
+moon fmt --check
+moon check --deny-warn --target wasm-gc
 moon test --deny-warn --target wasm-gc
 moon test --deny-warn --target wasm
 moon test --deny-warn --target js
 moon test --deny-warn --target native
-moon bench --release --target native --package baijl9924/moontraceql -f bench_test.mbt
+
+# Build client-side browser ESM engine and run Node conformance suite
+moon build --deny-warn --target js --release --strip web
+cp _build/js/release/build/web/web.js _build/js/release/build/web/web.mjs
+node scripts/verify_conformance.mjs ./_build/js/release/build/web/web.mjs
+
+# Run strict OTLP Collector fixture and built-in 8-scenario demo
+moon run --target native cmd/cli -- stats --strict --file examples/otel_collector_strict.json --json
+moon run cmd/main -- demo
+```
+
+To run the Playground locally:
+
+```bash
+cp _build/js/release/build/web/web.js docs/moontraceql_engine.js
+python3 -m http.server 8080 --directory docs
 ```
 
 ## Benchmarks
 
-Measured with `moon bench --release` on `moonc v1.0.0-rc3` (see [BENCHMARKS.md](./BENCHMARKS.md) for full details and Round 2 optimization deltas):
+Release benchmarks (`moon bench --release -f bench_test.mbt`) run on Linux x86_64 (`Intel Xeon E5-2696 v4`, `moonc v1.0.0-rc3+59b6157b9`, Node `v22.23.5`). Full mean +/- sigma tables, dataset shapes, and optimization history are documented in [BENCHMARKS.md](./BENCHMARKS.md):
 
-| Workload | Native Release | JS Release |
-| :--- | ---: | ---: |
-| Parse 5-trace OTLP NDJSON + Euler-tour index | 330.62 us | 1.10 ms |
-| Structural `>>` query on 1,020 spans | 462.96 us | 1.25 ms |
-| `quantile_over_time(duration, 0.95)` on 1,020 spans | 3.16 ms | 5.59 ms |
-| Critical-path bottleneck analysis (102-span trace) | 32.88 us | 78.39 us |
-| Thompson NFA ReDoS torture `(a?){25}a{25}` on `a^25` | 21.43 us | 32.70 us |
+- Parse 5-trace OTLP NDJSON + iterative Euler-tour index: `784.30 us` Native / `1.93 ms` JS
+- Structural `>>` query on 1,020 spans (10 traces, depth 4): `461.72 us` Native / `1.27 ms` JS
+- Wide structural `>>` on 4,096-leaf star tree (`{name="leaf"} >> {name="leaf"}`, `O(N)` Euler sweep): `1.78 ms` Native / `4.06 ms` JS
+- `quantile_over_time(duration, 0.95)` on 1,020 spans (unified lint + eval): `4.28 ms` Native / `9.96 ms` JS
+- Critical-path bottleneck analysis on 102-span trace: `53.30 us` Native / `144.98 us` JS
+- Thompson NFA `(a?){25}a{25}` on `a^25`: `60.58 us` Native / `78.48 us` JS
 
 ## Library Usage
 
-Executable doc-tests live in [README.mbt.md](./README.mbt.md) and are verified automatically by `moon test`.
+Executable doc-tests live in [README.mbt.md](./README.mbt.md) and are executed automatically by `moon test`.
 
-```moonbit
-let store = @moontraceql.parse_otlp_auto(@moontraceql.extended_otlp_ndjson_dataset())
-let res = @moontraceql.execute(
-  store,
-  "{ resource.service.name = \"agent-orchestrator\" && span.gen_ai.usage.output_tokens > 800 } >> { span.gen_ai.tool.name =~ \"^sql_.*\" && status = error }",
-)
-let diff = @moontraceql.diff_traces(
-  store.get_trace("tr-agent-fast").unwrap(),
-  store.get_trace("tr-agent-n-plus-one").unwrap(),
-)
-```
-
-## Examples
+## Examples & Conformance Assets
 
 - [examples/microservices_and_agent_otlp.json](./examples/microservices_and_agent_otlp.json)
 - [examples/collector_export.ndjson](./examples/collector_export.ndjson)
+- [examples/otel_collector_strict.json](./examples/otel_collector_strict.json) (strict 32/16-hex OTLP export with `int64 > 2^53`, `arrayValue`, `kvlistValue`, `bytesValue`)
 - [examples/queries.traceql](./examples/queries.traceql)
+- [tempo_conformance_test.mbt](./tempo_conformance_test.mbt) & [scripts/verify_conformance.mjs](./scripts/verify_conformance.mjs)
+
+## Development & Verification Notes
+
+This repository was developed iteratively with AI coding assistance and independent differential code reviews:
+
+- Architecture choices (zero external dependencies, pure stdlib `async/fs` file CLI without C FFI, iterative Euler-tour indexing, linear-time Euler-sweep/parent-index structural joins, bounded Thompson NFA, and gitignored browser ESM build artifact to keep MoonBit source primary) were selected to maintain deterministic multi-target compilation across `wasm-gc`, `wasm`, `js`, and `native`.
+- Every review-discovered bug (structural RHS projection, negated direction, bilateral `&>>`, wide star-tree quadratic blowup, full-string regex anchoring, lossless formatter duration/precedence, OTLP `int64`/strict IDs/`AnyValue`, unified lint enforcement, and Playground stale-result clearing) was reproduced with failing test cases before fixing and locked into `tempo_conformance_test.mbt`, `scripts/verify_conformance.mjs`, and GitHub Actions CI.
 
 ## License
 

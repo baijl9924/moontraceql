@@ -72,6 +72,11 @@ pub(all) enum TokenKind {
   BangLt
   BangShiftRight
   BangShiftLeft
+  AmpGt
+  AmpLt
+  AmpShiftRight
+  AmpShiftLeft
+  AmpTilde
   Plus
   Minus
   Star

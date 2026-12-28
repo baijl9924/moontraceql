@@ -1,4 +1,13 @@
 ///|
+let cached_payload : Ref[String] = Ref("")
+
+///|
+let cached_strict : Ref[Bool] = Ref(false)
+
+///|
+let cached_store : Ref[@model.TraceStore?] = Ref(None)
+
+///|
 fn j_obj(entries : Array[(String, Json)]) -> Json {
   let m : Map[String, Json] = Map([])
   for i = 0; i < entries.length(); i = i + 1 {
@@ -14,6 +23,34 @@ fn round2(val : Double) -> Double {
 }
 
 ///|
+fn get_or_parse_store(
+  otlp_input : String,
+  strict : Bool,
+) -> Result[(@model.TraceStore, Double, Bool), String] {
+  match cached_store.val {
+    Some(s) if cached_strict.val == strict && cached_payload.val == otlp_input =>
+      return Ok((s, 0.0, true))
+    _ => ()
+  }
+  let t0 = @bench.monotonic_clock_start()
+  let parsed : Result[@model.TraceStore, String] = Ok(
+    @tql.parse_otlp_auto(otlp_input, strict~),
+  ) catch {
+    err => Err(Show::to_string(err))
+  }
+  let parse_us = @bench.monotonic_clock_end(t0)
+  match parsed {
+    Ok(s) => {
+      cached_payload.val = otlp_input
+      cached_strict.val = strict
+      cached_store.val = Some(s)
+      Ok((s, parse_us / 1000.0, false))
+    }
+    Err(msg) => Err(msg)
+  }
+}
+
+///|
 /// Returns the built-in 5-trace OpenTelemetry Collector NDJSON dataset.
 #export_name("sample_dataset")
 pub fn sample_dataset() -> String {
@@ -21,33 +58,77 @@ pub fn sample_dataset() -> String {
 }
 
 ///|
-/// Parses an OTLP JSON or NDJSON payload and returns store stats plus structured
-/// waterfall data for every trace in the store.
+/// Parses (or reuses cached) OTLP JSON or NDJSON payload and returns store stats.
+/// Individual waterfalls are fetched on demand via `trace_waterfall_json`.
 #export_name("inspect_store_json")
 pub fn inspect_store_json(otlp_input : String) -> String {
-  let t0 = @bench.monotonic_clock_start()
-  let parsed : Result[@model.TraceStore, String] = Ok(
-    @tql.parse_otlp_auto(otlp_input),
-  ) catch {
-    err => Err(Show::to_string(err))
-  }
-  let parse_us = @bench.monotonic_clock_end(t0)
-  match parsed {
+  inspect_store_with_mode_json(otlp_input, false)
+}
+
+///|
+/// Parses (or reuses cached) OTLP JSON/NDJSON with optional strict 32/16-hex ID validation.
+#export_name("inspect_store_with_mode_json")
+pub fn inspect_store_with_mode_json(
+  otlp_input : String,
+  strict : Bool,
+) -> String {
+  match get_or_parse_store(otlp_input, strict) {
     Err(msg) =>
       j_obj([("ok", Json::boolean(false)), ("error", Json::string(msg))]).stringify()
-    Ok(store) => {
-      let wf_map : Map[String, Json] = Map([])
-      for i = 0; i < store.traces.length(); i = i + 1 {
-        let tr = store.traces[i]
-        wf_map[tr.trace_id] = @tql.trace_waterfall_to_json(tr)
-      }
+    Ok((store, parse_ms, cache_hit)) =>
       j_obj([
         ("ok", Json::boolean(true)),
-        ("parse_ms", Json::number(round2(parse_us / 1000.0))),
+        ("parse_ms", Json::number(round2(parse_ms))),
+        ("cache_hit", Json::boolean(cache_hit)),
         ("stats", @tql.store_stats_to_json(store)),
-        ("waterfalls", Json::object(wf_map)),
       ]).stringify()
-    }
+  }
+}
+
+///|
+/// Builds waterfall & critical-path JSON on demand for a single trace in the cached store.
+#export_name("trace_waterfall_json")
+pub fn trace_waterfall_json(
+  otlp_input : String,
+  trace_id : String,
+  matched_ids_json : String,
+) -> String {
+  match get_or_parse_store(otlp_input, cached_strict.val) {
+    Err(msg) =>
+      j_obj([("ok", Json::boolean(false)), ("error", Json::string(msg))]).stringify()
+    Ok((store, _, _)) =>
+      match store.get_trace(trace_id) {
+        None =>
+          j_obj([
+            ("ok", Json::boolean(false)),
+            ("error", Json::string("Trace `\{trace_id}` not found")),
+          ]).stringify()
+        Some(tr) => {
+          let matched : Array[String] = []
+          let parsed_ids : Result[Json, Error] = Ok(
+            @json.parse(matched_ids_json),
+          ) catch {
+            e => Err(e)
+          }
+          match parsed_ids {
+            Ok(Array(items)) =>
+              for i = 0; i < items.length(); i = i + 1 {
+                match items[i] {
+                  String(s) => matched.push(s)
+                  _ => ()
+                }
+              }
+            _ => ()
+          }
+          j_obj([
+            ("ok", Json::boolean(true)),
+            (
+              "waterfall",
+              @tql.trace_waterfall_to_json(tr, matched_span_ids=matched),
+            ),
+          ]).stringify()
+        }
+      }
   }
 }
 
@@ -70,19 +151,27 @@ pub fn format_query_json(query : String) -> String {
 }
 
 ///|
-/// Executes the full MoonTraceQL pipeline (OTLP parse -> TraceQL parse -> static
-/// lint -> query execution -> waterfall projection) and returns structured JSON.
+/// Executes the MoonTraceQL pipeline (cached OTLP store -> single TraceQL AST
+/// parse -> canonical format + static lint -> query evaluation) and returns JSON.
+/// Waterfalls are built on demand via `trace_waterfall_json` (only the first
+/// matched trace's waterfall is eager-included when matching traces).
 #export_name("analyze_query_json")
 pub fn analyze_query_json(otlp_input : String, query : String) -> String {
-  let t_parse = @bench.monotonic_clock_start()
-  let parsed_store : Result[@model.TraceStore, String] = Ok(
-    @tql.parse_otlp_auto(otlp_input),
-  ) catch {
-    err => Err(Show::to_string(err))
-  }
-  let parse_us = @bench.monotonic_clock_end(t_parse)
-  let store = match parsed_store {
-    Ok(s) => s
+  analyze_query_with_mode_json(otlp_input, query, false)
+}
+
+///|
+/// Same as `analyze_query_json`, with explicit `strict` OTLP ID validation flag.
+#export_name("analyze_query_with_mode_json")
+pub fn analyze_query_with_mode_json(
+  otlp_input : String,
+  query : String,
+  strict : Bool,
+) -> String {
+  let t_total = @bench.monotonic_clock_start()
+  let (store, parse_ms, cache_hit) = match
+    get_or_parse_store(otlp_input, strict) {
+    Ok(v) => v
     Err(msg) =>
       return j_obj([
         ("ok", Json::boolean(false)),
@@ -91,27 +180,37 @@ pub fn analyze_query_json(otlp_input : String, query : String) -> String {
       ]).stringify()
   }
 
-  let formatted_res : Result[String, String] = Ok(@tql.format_query(query)) catch {
+  // Parse TraceQL query ONCE and reuse AST for formatting, linting, and execution.
+  let parsed_query : Result[@ast.Query, String] = Ok(@tql.parse_query(query)) catch {
     err => Err(Show::to_string(err))
   }
-  let formatted = match formatted_res {
-    Ok(s) => s
-    Err(msg) =>
+  let ast_query = match parsed_query {
+    Ok(q) => q
+    Err(msg) => {
+      let total_us = @bench.monotonic_clock_end(t_total)
       return j_obj([
         ("ok", Json::boolean(false)),
         ("stage", Json::string("syntax")),
         ("error", Json::string(msg)),
+        ("parse_ms", Json::number(round2(parse_ms))),
+        ("total_ms", Json::number(round2(total_us / 1000.0))),
+        ("cache_hit", Json::boolean(cache_hit)),
         ("store_stats", @tql.store_stats_to_json(store)),
       ]).stringify()
+    }
   }
 
-  let diags = @tql.lint_query(query) catch { _ => [] }
+  let formatted = @ast.format_query(ast_query)
+  let diags = @linter.lint(ast_query)
   let has_errors = @linter.has_errors(diags)
   if has_errors {
+    let total_us = @bench.monotonic_clock_end(t_total)
     return j_obj([
       ("ok", Json::boolean(true)),
-      ("parse_ms", Json::number(round2(parse_us / 1000.0))),
+      ("parse_ms", Json::number(round2(parse_ms))),
       ("eval_ms", Json::number(0.0)),
+      ("total_ms", Json::number(round2(total_us / 1000.0))),
+      ("cache_hit", Json::boolean(cache_hit)),
       ("formatted_query", Json::string(formatted)),
       ("has_lint_errors", Json::boolean(true)),
       ("diagnostics", @tql.diagnostics_to_json(diags)),
@@ -123,28 +222,36 @@ pub fn analyze_query_json(otlp_input : String, query : String) -> String {
 
   let t_eval = @bench.monotonic_clock_start()
   let eval_res : Result[@engine.EvalOutput, String] = Ok(
-    @tql.execute(store, query),
+    @engine.eval(store, ast_query),
   ) catch {
     err => Err(Show::to_string(err))
   }
   let eval_us = @bench.monotonic_clock_end(t_eval)
 
   match eval_res {
-    Err(msg) =>
+    Err(msg) => {
+      let total_us = @bench.monotonic_clock_end(t_total)
       j_obj([
         ("ok", Json::boolean(false)),
         ("stage", Json::string("eval")),
         ("error", Json::string(msg)),
+        ("parse_ms", Json::number(round2(parse_ms))),
+        ("eval_ms", Json::number(round2(eval_us / 1000.0))),
+        ("total_ms", Json::number(round2(total_us / 1000.0))),
+        ("cache_hit", Json::boolean(cache_hit)),
         ("formatted_query", Json::string(formatted)),
         ("diagnostics", @tql.diagnostics_to_json(diags)),
         ("store_stats", @tql.store_stats_to_json(store)),
       ]).stringify()
+    }
     Ok(output) => {
+      // Only build the primary waterfall eagerly for TraceResults; metrics queries
+      // skip waterfall generation until the user opens the Waterfall tab.
       let waterfalls : Array[Json] = []
       match output {
         TraceResults(matched) =>
-          for i = 0; i < matched.length(); i = i + 1 {
-            let mt = matched[i]
+          if matched.length() > 0 {
+            let mt = matched[0]
             match store.get_trace(mt.trace_id) {
               Some(tr) =>
                 waterfalls.push(
@@ -156,15 +263,15 @@ pub fn analyze_query_json(otlp_input : String, query : String) -> String {
               None => ()
             }
           }
-        MetricResults(_) =>
-          for i = 0; i < store.traces.length(); i = i + 1 {
-            waterfalls.push(@tql.trace_waterfall_to_json(store.traces[i]))
-          }
+        MetricResults(_) => ()
       }
+      let total_us = @bench.monotonic_clock_end(t_total)
       j_obj([
         ("ok", Json::boolean(true)),
-        ("parse_ms", Json::number(round2(parse_us / 1000.0))),
+        ("parse_ms", Json::number(round2(parse_ms))),
         ("eval_ms", Json::number(round2(eval_us / 1000.0))),
+        ("total_ms", Json::number(round2(total_us / 1000.0))),
+        ("cache_hit", Json::boolean(cache_hit)),
         ("formatted_query", Json::string(formatted)),
         ("has_lint_errors", Json::boolean(false)),
         ("diagnostics", @tql.diagnostics_to_json(diags)),
@@ -184,13 +291,8 @@ pub fn diff_traces_json(
   baseline_id : String,
   candidate_id : String,
 ) -> String {
-  let parsed_store : Result[@model.TraceStore, String] = Ok(
-    @tql.parse_otlp_auto(otlp_input),
-  ) catch {
-    err => Err(Show::to_string(err))
-  }
-  let store = match parsed_store {
-    Ok(s) => s
+  let (store, _, _) = match get_or_parse_store(otlp_input, cached_strict.val) {
+    Ok(v) => v
     Err(msg) =>
       return j_obj([("ok", Json::boolean(false)), ("error", Json::string(msg))]).stringify()
   }
@@ -200,8 +302,6 @@ pub fn diff_traces_json(
       j_obj([
         ("ok", Json::boolean(true)),
         ("diff", @tql.trace_diff_to_json(report)),
-        ("baseline_waterfall", @tql.trace_waterfall_to_json(base)),
-        ("candidate_waterfall", @tql.trace_waterfall_to_json(cand)),
       ]).stringify()
     }
     (None, _) =>
@@ -219,7 +319,7 @@ pub fn diff_traces_json(
 
 ///|
 /// Runs the classic Cox ReDoS torture pattern `(a?){n}a{n}` on `a^n` and `a^(n-1)b`
-/// live in MoonTraceQL's linear-time Thompson NFA engine.
+/// live in MoonTraceQL's bounded Thompson NFA engine.
 #export_name("run_redos_probe_json")
 pub fn run_redos_probe_json(repeat_n : Int32) -> String {
   let n = if repeat_n < 5 { 5 } else if repeat_n > 45 { 45 } else { repeat_n }

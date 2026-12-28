@@ -101,7 +101,7 @@ fn make_deep_tree_store() -> @model.TraceStore {
 }
 
 ///|
-test "conformance: 3-hop structural chain A > B > C" {
+test "conformance: 3-hop structural chain A > B > C returns final RHS only" {
   let store = make_deep_tree_store()
   match
     @moontraceql.execute(
@@ -109,7 +109,18 @@ test "conformance: 3-hop structural chain A > B > C" {
     ) {
     TraceResults(r) => {
       assert_eq(r.length(), 1)
-      assert_eq(r[0].matched_span_ids, ["n2", "n4", "n5"])
+      assert_eq(r[0].matched_span_ids, ["n5"])
+    }
+    _ => fail("Expected TraceResults")
+  }
+  // Bilateral union chain collects participating spans across sides
+  match
+    @moontraceql.execute(
+      store, "{ resource.service.name = \"checkout-svc\" } &> { resource.service.name = \"payment-svc\" } &> { resource.service.name = \"postgres\" }",
+    ) {
+    TraceResults(r) => {
+      assert_eq(r.length(), 1)
+      assert_eq(r[0].matched_span_ids, ["n4", "n5"])
     }
     _ => fail("Expected TraceResults")
   }
@@ -128,11 +139,21 @@ test "conformance: direct child > rejects 2-hop grandparent relationship" {
 }
 
 ///|
-test "conformance: descendant >> matches 3-hop edge >> postgres" {
+test "conformance: descendant >> matches 3-hop edge >> postgres (RHS only) and &>> (both)" {
   let store = make_deep_tree_store()
   match
     @moontraceql.execute(
       store, "{ resource.service.name = \"edge\" } >> { resource.service.name = \"postgres\" }",
+    ) {
+    TraceResults(r) => {
+      assert_eq(r.length(), 1)
+      assert_eq(r[0].matched_span_ids, ["n5"])
+    }
+    _ => fail("Expected TraceResults")
+  }
+  match
+    @moontraceql.execute(
+      store, "{ resource.service.name = \"edge\" } &>> { resource.service.name = \"postgres\" }",
     ) {
     TraceResults(r) => {
       assert_eq(r.length(), 1)
@@ -149,7 +170,10 @@ test "conformance: ancestor << and direct parent < semantics" {
     @moontraceql.execute(
       store, "{ resource.service.name = \"postgres\" } << { resource.service.name = \"edge\" }",
     ) {
-    TraceResults(r) => assert_eq(r.length(), 1)
+    TraceResults(r) => {
+      assert_eq(r.length(), 1)
+      assert_eq(r[0].matched_span_ids, ["n0"])
+    }
     _ => fail("Expected TraceResults")
   }
   match
@@ -163,7 +187,10 @@ test "conformance: ancestor << and direct parent < semantics" {
     @moontraceql.execute(
       store, "{ resource.service.name = \"postgres\" } < { resource.service.name = \"payment-svc\" }",
     ) {
-    TraceResults(r) => assert_eq(r.length(), 1)
+    TraceResults(r) => {
+      assert_eq(r.length(), 1)
+      assert_eq(r[0].matched_span_ids, ["n4"])
+    }
     _ => fail("Expected TraceResults")
   }
 }
@@ -174,6 +201,16 @@ test "conformance: sibling ~ requires same parent and excludes cousins" {
   match
     @moontraceql.execute(
       store, "{ resource.service.name = \"redis\" } ~ { resource.service.name = \"payment-svc\" }",
+    ) {
+    TraceResults(r) => {
+      assert_eq(r.length(), 1)
+      assert_eq(r[0].matched_span_ids, ["n4"])
+    }
+    _ => fail("Expected TraceResults")
+  }
+  match
+    @moontraceql.execute(
+      store, "{ resource.service.name = \"redis\" } &~ { resource.service.name = \"payment-svc\" }",
     ) {
     TraceResults(r) => {
       assert_eq(r.length(), 1)
@@ -191,12 +228,12 @@ test "conformance: sibling ~ requires same parent and excludes cousins" {
 }
 
 ///|
-test "conformance: negated structural operators !<< and !<" {
+test "conformance: negated structural operators !>> and !> return RHS spans" {
   let store = make_deep_tree_store()
-  // auth-svc does NOT have checkout-svc as ancestor
+  // auth-svc (RHS) does NOT have checkout-svc (LHS) as ancestor
   match
     @moontraceql.execute(
-      store, "{ resource.service.name = \"auth-svc\" } !<< { resource.service.name = \"checkout-svc\" }",
+      store, "{ resource.service.name = \"checkout-svc\" } !>> { resource.service.name = \"auth-svc\" }",
     ) {
     TraceResults(r) => {
       assert_eq(r.length(), 1)
@@ -204,10 +241,10 @@ test "conformance: negated structural operators !<< and !<" {
     }
     _ => fail("Expected TraceResults")
   }
-  // postgres has payment-svc as direct parent, so !< payment-svc returns 0
+  // postgres (RHS) HAS payment-svc (LHS) as direct parent, so payment-svc !> postgres returns 0
   match
     @moontraceql.execute(
-      store, "{ resource.service.name = \"postgres\" } !< { resource.service.name = \"payment-svc\" }",
+      store, "{ resource.service.name = \"payment-svc\" } !> { resource.service.name = \"postgres\" }",
     ) {
     TraceResults(r) => assert_eq(r.length(), 0)
     _ => fail("Expected TraceResults")
@@ -215,7 +252,7 @@ test "conformance: negated structural operators !<< and !<" {
 }
 
 ///|
-test "conformance: parenthesized spanset (A || B) > C" {
+test "conformance: parenthesized spanset (A || B) > C returns RHS [n5]" {
   let store = make_deep_tree_store()
   match
     @moontraceql.execute(
@@ -223,7 +260,7 @@ test "conformance: parenthesized spanset (A || B) > C" {
     ) {
     TraceResults(r) => {
       assert_eq(r.length(), 1)
-      assert_eq(r[0].matched_span_ids, ["n4", "n5"])
+      assert_eq(r[0].matched_span_ids, ["n5"])
     }
     _ => fail("Expected TraceResults")
   }
@@ -282,11 +319,11 @@ test "conformance: nil-aware regex !~ and comparison semantics" {
 }
 
 ///|
-test "conformance: int/float equality, status/kind string matching, and duration arithmetic" {
+test "conformance: int/float equality, status/kind enum matching, and duration arithmetic" {
   let store = make_deep_tree_store()
   match
     @moontraceql.execute(
-      store, "{ span.weight = 2 && status = \"ERROR\" && kind = \"SERVER\" && duration * 2 = 2s && duration / 2 = 500ms && duration + 500ms = 1.5s }",
+      store, "{ span.weight = 2 && status = error && kind = server && duration * 2 = 2s && duration / 2 = 500ms && duration + 500ms = 1.5s }",
     ) {
     TraceResults(r) => {
       assert_eq(r.length(), 1)

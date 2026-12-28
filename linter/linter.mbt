@@ -62,6 +62,8 @@ fn intrinsic_type(intr : @ast.Intrinsic) -> StaticType {
     Duration | TraceDuration | EventTimeSinceStart => TDuration
     Name
     | StatusMessage
+    | SpanId
+    | TraceId
     | RootName
     | RootServiceName
     | EventName
@@ -86,6 +88,7 @@ fn literal_type(val : @model.AttrValue) -> StaticType {
     Duration(_) => TDuration
     Status(_) => TStatus
     Kind(_) => TKind
+    Array(_) | KvList(_) | Bytes(_) => TUnknown
     Nil => TNil
   }
 }
@@ -241,11 +244,11 @@ fn lint_field_expr(
         RegexEq | NotRegexEq =>
           match rhs {
             Literal(Str(pat)) =>
-              if pat == ".*" || pat == "" {
+              if pat == ".*" {
                 diags.push({
                   severity: Warning,
                   code: "W004",
-                  message: "Regex `\"\{pat}\"` matches every non-nil string",
+                  message: "Regex `\"\{pat}\"` matches every non-nil single-line string",
                   span,
                   suggestion: Some("Use `!= nil` to check attribute existence"),
                 })
@@ -267,10 +270,10 @@ fn lint_field_expr(
                       diags.push({
                         severity: Hint,
                         code: "W003",
-                        message: "Regex `\"\{pat}\"` has no metacharacters; consider exact match if matching full value",
+                        message: "Regex `\"\{pat}\"` has no metacharacters; under full-string TraceQL regex semantics it is equivalent to exact match `=`",
                         span,
                         suggestion: Some(
-                          "Use `=` for exact match or keep `=~` only if substring match is intentional",
+                          "Use `= \"\{pat}\"` for exact match, or `.*\{pat}.*` for substring matching",
                         ),
                       })
                     }
@@ -308,7 +311,7 @@ fn lint_field_expr(
 fn count_descendant_depth(expr : @ast.SpansetExpr) -> Int32 {
   match expr {
     Selector(_, _) => 0
-    BinarySpanset(Descendant, l, r, _) =>
+    BinarySpanset(Descendant | UnionDescendant, l, r, _) =>
       1 + count_descendant_depth(l) + count_descendant_depth(r)
     BinarySpanset(_, l, r, _) =>
       count_descendant_depth(l) + count_descendant_depth(r)
@@ -440,15 +443,28 @@ pub fn lint(query : @ast.Query) -> Array[Diagnostic] {
       MetricsOp(mfunc, attr_opt, group_by, span) => {
         saw_metrics = true
         match mfunc {
-          QuantileOverTime(p) =>
-            if p < 0.0 || p > 1.0 {
+          QuantileOverTime(qs) =>
+            if qs.length() == 0 {
               diags.push({
                 severity: Error,
                 code: "E004",
-                message: "Quantile parameter `\{p}` must be in range [0.0, 1.0]",
+                message: "`quantile_over_time` requires at least one quantile parameter in [0.0, 1.0]",
                 span,
                 suggestion: Some("Use a value such as 0.5, 0.95, or 0.99"),
               })
+            } else {
+              for k = 0; k < qs.length(); k = k + 1 {
+                let p = qs[k]
+                if !(p >= 0.0 && p <= 1.0) {
+                  diags.push({
+                    severity: Error,
+                    code: "E004",
+                    message: "Quantile parameter `\{p}` must be in range [0.0, 1.0]",
+                    span,
+                    suggestion: Some("Use a value such as 0.5, 0.95, or 0.99"),
+                  })
+                }
+              }
             }
           _ => ()
         }

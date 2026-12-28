@@ -22,10 +22,19 @@ pub(all) struct ServiceCriticalTime {
 
 ///|
 /// Complete critical-path analysis report for a distributed trace.
+/// Inferred from parent-child wall-clock interval overlap; includes data quality
+/// indicators when a trace has multiple roots, orphan spans, or clock skew.
 #derive(Eq, Debug)
 pub(all) struct CriticalPathReport {
   trace_id : String
   total_duration_ns : Int64
+  selected_root_duration_ns : Int64
+  attributed_duration_ns : Int64
+  unattributed_duration_ns : Int64
+  root_count : Int32
+  orphan_count : Int32
+  clock_skew_count : Int32
+  data_quality_notes : Array[String]
   segments : Array[CriticalPathSegment]
   service_breakdown : Array[ServiceCriticalTime]
   critical_span_ids : Array[String]
@@ -33,12 +42,19 @@ pub(all) struct CriticalPathReport {
 
 ///|
 /// Computes the wall-clock critical path of a distributed trace using backward
-/// child-completion traversal (Jaeger / OpenTelemetry critical-path algorithm).
+/// child-completion traversal (O(k log k) sorted-child sweep per visited node).
 pub fn compute_critical_path(trace : @model.Trace) -> CriticalPathReport {
   if trace.root_index < 0 || trace.spans.length() == 0 {
     return {
       trace_id: trace.trace_id,
       total_duration_ns: 0L,
+      selected_root_duration_ns: 0L,
+      attributed_duration_ns: 0L,
+      unattributed_duration_ns: 0L,
+      root_count: trace.root_count,
+      orphan_count: trace.orphan_count,
+      clock_skew_count: trace.clock_skew_count,
+      data_quality_notes: [],
       segments: [],
       service_breakdown: [],
       critical_span_ids: [],
@@ -84,35 +100,76 @@ pub fn compute_critical_path(trace : @model.Trace) -> CriticalPathReport {
       return
     }
     add_self_time(idx, 0L)
+
+    // Sort candidate children once by end_time descending, then start_time ascending (O(k log k)).
+    let sorted_children : Array[Int32] = []
+    for i = 0; i < sp.children.length(); i = i + 1 {
+      let cidx = sp.children[i]
+      if !visiting.contains(cidx) {
+        let csp = trace.spans[cidx]
+        if csp.end_time_unix_nano > eff_start &&
+          csp.start_time_unix_nano < eff_end &&
+          csp.end_time_unix_nano > csp.start_time_unix_nano {
+          sorted_children.push(cidx)
+        }
+      }
+    }
+    sorted_children.sort_by(fn(a, b) {
+      let end_cmp = trace.spans[b].end_time_unix_nano.compare(
+        trace.spans[a].end_time_unix_nano,
+      )
+      if end_cmp != 0 {
+        end_cmp
+      } else {
+        trace.spans[a].start_time_unix_nano.compare(
+          trace.spans[b].start_time_unix_nano,
+        )
+      }
+    })
+
     let mut cursor = eff_end
-    let children = sp.children
-    // Repeatedly select the child active latest before `cursor` (blocking parent).
+    let mut ptr = 0
+    let k = sorted_children.length()
     while cursor > eff_start {
       let mut best_child = -1
-      let mut best_end = eff_start
       let mut best_start = cursor
-      for i = 0; i < children.length(); i = i + 1 {
-        let cidx = children[i]
+      // Advance across all children covering `cursor`; pick the earliest start (blocks longest).
+      while ptr < k &&
+            trace.spans[sorted_children[ptr]].end_time_unix_nano >= cursor {
+        let cidx = sorted_children[ptr]
+        ptr = ptr + 1
         if visiting.contains(cidx) {
           continue
         }
         let csp = trace.spans[cidx]
-        let c_start = if csp.start_time_unix_nano < eff_start {
-          eff_start
-        } else {
-          csp.start_time_unix_nano
-        }
-        let c_end = if csp.end_time_unix_nano > cursor {
-          cursor
-        } else {
-          csp.end_time_unix_nano
-        }
-        if c_end > c_start && csp.start_time_unix_nano < cursor {
-          if c_end > best_end ||
-            (c_end == best_end && (best_child == -1 || c_start < best_start)) {
-            best_end = c_end
-            best_start = c_start
+        if csp.start_time_unix_nano < cursor {
+          let c_start = if csp.start_time_unix_nano < eff_start {
+            eff_start
+          } else {
+            csp.start_time_unix_nano
+          }
+          if best_child == -1 || c_start < best_start {
             best_child = cidx
+            best_start = c_start
+          }
+        }
+      }
+      // If no child covers `cursor`, pick the next remaining child ending latest before `cursor`.
+      if best_child < 0 {
+        while ptr < k {
+          let cidx = sorted_children[ptr]
+          let csp = trace.spans[cidx]
+          if csp.end_time_unix_nano <= eff_start {
+            ptr = k
+            break
+          }
+          ptr = ptr + 1
+          if visiting.contains(cidx) {
+            continue
+          }
+          if csp.start_time_unix_nano < cursor {
+            best_child = cidx
+            break
           }
         }
       }
@@ -144,6 +201,7 @@ pub fn compute_critical_path(trace : @model.Trace) -> CriticalPathReport {
   }
 
   let root = trace.spans[trace.root_index]
+  let selected_root_duration_ns = root.duration_ns()
   walk(trace.root_index, root.start_time_unix_nano, root.end_time_unix_nano)
 
   let denom = if trace.trace_duration_ns > 0L {
@@ -155,11 +213,13 @@ pub fn compute_critical_path(trace : @model.Trace) -> CriticalPathReport {
   let critical_span_ids : Array[String] = []
   let svc_totals : Map[String, Int64] = Map([])
   let svc_names : Array[String] = []
+  let mut attributed_duration_ns = 0L
 
   for i = 0; i < visited_order.length(); i = i + 1 {
     let idx = visited_order[i]
     let sp = trace.spans[idx]
     let st = self_times.get(idx).unwrap_or(0L)
+    attributed_duration_ns = attributed_duration_ns + st
     let pct = (st.to_double() / denom * 1000.0).round() / 10.0
     segments.push({
       span_index: idx,
@@ -194,9 +254,39 @@ pub fn compute_critical_path(trace : @model.Trace) -> CriticalPathReport {
   }
   service_breakdown.sort_by(fn(a, b) { b.self_time_ns.compare(a.self_time_ns) })
 
+  let unattributed_duration_ns = if trace.trace_duration_ns >
+    attributed_duration_ns {
+    trace.trace_duration_ns - attributed_duration_ns
+  } else {
+    0L
+  }
+  let data_quality_notes : Array[String] = []
+  if trace.root_count > 1 {
+    data_quality_notes.push(
+      "Trace has \{trace.root_count} roots; critical path follows earliest root `\{root.span_id}` (\{@model.format_duration_ns(selected_root_duration_ns)} of \{@model.format_duration_ns(trace.trace_duration_ns)} trace window).",
+    )
+  }
+  if trace.orphan_count > 0 {
+    data_quality_notes.push(
+      "Trace contains \{trace.orphan_count} orphan span(s) whose parentSpanId was not present.",
+    )
+  }
+  if trace.clock_skew_count > 0 {
+    data_quality_notes.push(
+      "Trace has \{trace.clock_skew_count} span(s) with clock skew or inverted timestamps.",
+    )
+  }
+
   {
     trace_id: trace.trace_id,
     total_duration_ns: trace.trace_duration_ns,
+    selected_root_duration_ns,
+    attributed_duration_ns,
+    unattributed_duration_ns,
+    root_count: trace.root_count,
+    orphan_count: trace.orphan_count,
+    clock_skew_count: trace.clock_skew_count,
+    data_quality_notes,
     segments,
     service_breakdown,
     critical_span_ids,

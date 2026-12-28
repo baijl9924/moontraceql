@@ -23,6 +23,7 @@ fn print_cli_usage() -> Unit {
 priv struct NativeFlags {
   mut file_path : String?
   mut json_mode : Bool
+  mut strict_mode : Bool
   mut flag_error : String?
   positionals : Array[String]
 }
@@ -45,6 +46,7 @@ fn parse_native_flags(args : Array[String], start : Int32) -> NativeFlags {
   let flags : NativeFlags = {
     file_path: None,
     json_mode: false,
+    strict_mode: false,
     flag_error: None,
     positionals: [],
   }
@@ -53,6 +55,9 @@ fn parse_native_flags(args : Array[String], start : Int32) -> NativeFlags {
     let a = args[i]
     if a == "--json" {
       flags.json_mode = true
+      i = i + 1
+    } else if a == "--strict" {
+      flags.strict_mode = true
       i = i + 1
     } else if a == "--file" || a == "-f" {
       if i + 1 < args.length() && !args[i + 1].has_prefix("-") {
@@ -73,6 +78,7 @@ fn parse_native_flags(args : Array[String], start : Int32) -> NativeFlags {
 ///|
 async fn load_store_async(
   file_path : String?,
+  strict : Bool,
 ) -> Result[@model.TraceStore, String] {
   let payload = match file_path {
     Some(path) => {
@@ -83,7 +89,7 @@ async fn load_store_async(
     }
     None => @tql.extended_otlp_ndjson_dataset()
   }
-  let parsed = Ok(@tql.parse_otlp_auto(payload)) catch {
+  let parsed = Ok(@tql.parse_otlp_auto(payload, strict~)) catch {
     err => Err(Show::to_string(err))
   }
   parsed
@@ -123,7 +129,7 @@ async fn main {
   match cmd {
     "help" | "--help" | "-h" => print_cli_usage()
     "stats" =>
-      match load_store_async(flags.file_path) {
+      match load_store_async(flags.file_path, flags.strict_mode) {
         Err(msg) => fail_native_cli(flags.json_mode, msg)
         Ok(store) =>
           if flags.json_mode {
@@ -154,7 +160,7 @@ async fn main {
         e => Err(Show::to_string(e))
       }
       match diags {
-        Ok(list) =>
+        Ok(list) => {
           if flags.json_mode {
             println(@tql.diagnostics_to_json(list).stringify())
           } else if list.length() == 0 {
@@ -164,6 +170,10 @@ async fn main {
               println(Show::to_string(list[i]))
             }
           }
+          if @linter.has_errors(list) {
+            @env.exit(1)
+          }
+        }
         Err(msg) => fail_native_cli(flags.json_mode, msg)
       }
     }
@@ -173,7 +183,7 @@ async fn main {
         return
       }
       let q = flags.positionals[0]
-      let store = match load_store_async(flags.file_path) {
+      let store = match load_store_async(flags.file_path, flags.strict_mode) {
         Ok(s) => s
         Err(msg) => {
           fail_native_cli(flags.json_mode, msg)
@@ -226,7 +236,7 @@ async fn main {
         )
         return
       }
-      let store = match load_store_async(flags.file_path) {
+      let store = match load_store_async(flags.file_path, flags.strict_mode) {
         Ok(s) => s
         Err(msg) => {
           fail_native_cli(flags.json_mode, msg)
@@ -257,7 +267,7 @@ async fn main {
       }
     }
     "waterfall" => {
-      let store = match load_store_async(flags.file_path) {
+      let store = match load_store_async(flags.file_path, flags.strict_mode) {
         Ok(s) => s
         Err(msg) => {
           fail_native_cli(flags.json_mode, msg)

@@ -7,7 +7,18 @@ fn metric_func_name(func : @ast.MetricFunc) -> String {
     MinOverTime => "min_over_time"
     MaxOverTime => "max_over_time"
     SumOverTime => "sum_over_time"
-    QuantileOverTime(p) => "quantile_over_time(p=\{p})"
+    QuantileOverTime(qs) => {
+      let buf = StringBuilder()
+      buf.write_string("quantile_over_time(")
+      for i = 0; i < qs.length(); i = i + 1 {
+        if i > 0 {
+          buf.write_string(", ")
+        }
+        buf.write_string("p=\{qs[i]}")
+      }
+      buf.write_char(')')
+      buf.to_string()
+    }
     HistogramOverTime => "histogram_over_time"
   }
 }
@@ -98,25 +109,54 @@ fn build_histogram(
 
 ///|
 fn format_metric_value(
-  value : Double,
+  value_opt : Double?,
   is_duration : Bool,
   func : @ast.MetricFunc,
 ) -> String {
-  match func {
-    Rate => {
-      let scaled = (value * 100.0).round() / 100.0
-      "\{scaled}/s"
-    }
-    CountOverTime => value.round().to_int64().to_string()
-    HistogramOverTime => "\{value.round().to_int64()} samples"
-    _ =>
-      if is_duration {
-        @model.format_duration_ns(value.round().to_int64())
-      } else {
-        let scaled = (value * 100.0).round() / 100.0
-        scaled.to_string()
+  match value_opt {
+    None => "N/A (no numeric samples)"
+    Some(value) =>
+      match func {
+        Rate => {
+          let scaled = (value * 100.0).round() / 100.0
+          "\{scaled}/s"
+        }
+        CountOverTime => value.round().to_int64().to_string()
+        HistogramOverTime => "\{value.round().to_int64()} samples"
+        _ =>
+          if is_duration {
+            @model.format_duration_ns(value.round().to_int64())
+          } else {
+            let scaled = (value * 100.0).round() / 100.0
+            scaled.to_string()
+          }
       }
   }
+}
+
+///|
+/// Encodes a label tuple with unambiguous length-prefixed framing so arbitrary
+/// delimiters (such as `|` or `=`) inside label values can never collide.
+fn encode_group_key(labels : Array[(String, String)]) -> String {
+  let buf = StringBuilder()
+  for i = 0; i < labels.length(); i = i + 1 {
+    let (k, v) = labels[i]
+    buf.write_string("\{k.length()}:\{k}=\{v.length()}:\{v};")
+  }
+  buf.to_string()
+}
+
+///|
+fn clone_labels_with_quantile(
+  labels : Array[(String, String)],
+  q : Double,
+) -> Array[(String, String)] {
+  let out : Array[(String, String)] = []
+  for i = 0; i < labels.length(); i = i + 1 {
+    out.push(labels[i])
+  }
+  out.push(("quantile", q.to_string()))
+  out
 }
 
 ///|
@@ -150,17 +190,12 @@ fn eval_metrics(
     for j = 0; j < mt.matched_span_indices.length(); j = j + 1 {
       let sp = trace.spans[mt.matched_span_indices[j]]
       let labels : Array[(String, String)] = []
-      let key_buf = StringBuilder()
       for k = 0; k < group_by.length(); k = k + 1 {
         let gname = @ast.format_attr_ref(group_by[k])
         let gval = resolve_attr(trace, sp, group_by[k]).to_display_string()
         labels.push((gname, gval))
-        if k > 0 {
-          key_buf.write_char('|')
-        }
-        key_buf.write_string("\{gname}=\{gval}")
       }
-      let gkey = key_buf.to_string()
+      let gkey = encode_group_key(labels)
       if !group_counts.contains(gkey) {
         group_order.push(gkey)
         group_labels[gkey] = labels
@@ -204,53 +239,88 @@ fn eval_metrics(
     let gkey = group_order[i]
     let labels = group_labels.get(gkey).unwrap()
     let samples = group_samples.get(gkey).unwrap()
-    let count = group_counts.get(gkey).unwrap()
+    let matched_count = group_counts.get(gkey).unwrap()
     samples.sort()
-    let (val, buckets) : (Double, Array[HistogramBucket]) = match func {
-      Rate => (count.to_double() / window_secs, [])
-      CountOverTime => (count.to_double(), [])
-      AvgOverTime =>
-        if samples.length() == 0 {
-          (0.0, [])
-        } else {
-          let mut s = 0.0
-          for k = 0; k < samples.length(); k = k + 1 {
-            s = s + samples[k]
+    match func {
+      QuantileOverTime(qs) =>
+        for q_idx = 0; q_idx < qs.length(); q_idx = q_idx + 1 {
+          let p = qs[q_idx]
+          let q_labels = if qs.length() > 1 {
+            clone_labels_with_quantile(labels, p)
+          } else {
+            labels
           }
-          (s / samples.length().to_double(), [])
+          let val_opt : Double? = if samples.length() == 0 {
+            None
+          } else {
+            Some(linear_quantile(samples, p))
+          }
+          series.push({
+            labels: q_labels,
+            value: val_opt,
+            sample_count: samples.length(),
+            matched_span_count: matched_count,
+            formatted_value: format_metric_value(val_opt, is_duration, func),
+            buckets: [],
+          })
         }
-      SumOverTime => {
-        let mut s = 0.0
-        for k = 0; k < samples.length(); k = k + 1 {
-          s = s + samples[k]
+      _ => {
+        let (val_opt, eff_sample_count, buckets) : (
+          Double?,
+          Int32,
+          Array[HistogramBucket],
+        ) = match func {
+          Rate =>
+            (Some(matched_count.to_double() / window_secs), matched_count, [])
+          CountOverTime => (Some(matched_count.to_double()), matched_count, [])
+          AvgOverTime =>
+            if samples.length() == 0 {
+              (None, 0, [])
+            } else {
+              let mut s = 0.0
+              for k = 0; k < samples.length(); k = k + 1 {
+                s = s + samples[k]
+              }
+              (Some(s / samples.length().to_double()), samples.length(), [])
+            }
+          SumOverTime =>
+            if samples.length() == 0 {
+              (None, 0, [])
+            } else {
+              let mut s = 0.0
+              for k = 0; k < samples.length(); k = k + 1 {
+                s = s + samples[k]
+              }
+              (Some(s), samples.length(), [])
+            }
+          MinOverTime =>
+            if samples.length() == 0 {
+              (None, 0, [])
+            } else {
+              (Some(samples[0]), samples.length(), [])
+            }
+          MaxOverTime =>
+            if samples.length() == 0 {
+              (None, 0, [])
+            } else {
+              (Some(samples[samples.length() - 1]), samples.length(), [])
+            }
+          HistogramOverTime => {
+            let b = build_histogram(samples, is_duration)
+            (Some(samples.length().to_double()), samples.length(), b)
+          }
+          QuantileOverTime(_) => (None, 0, [])
         }
-        (s, [])
-      }
-      MinOverTime =>
-        if samples.length() == 0 {
-          (0.0, [])
-        } else {
-          (samples[0], [])
-        }
-      MaxOverTime =>
-        if samples.length() == 0 {
-          (0.0, [])
-        } else {
-          (samples[samples.length() - 1], [])
-        }
-      QuantileOverTime(p) => (linear_quantile(samples, p), [])
-      HistogramOverTime => {
-        let b = build_histogram(samples, is_duration)
-        (samples.length().to_double(), b)
+        series.push({
+          labels,
+          value: val_opt,
+          sample_count: eff_sample_count,
+          matched_span_count: matched_count,
+          formatted_value: format_metric_value(val_opt, is_duration, func),
+          buckets,
+        })
       }
     }
-    series.push({
-      labels,
-      value: val,
-      sample_count: count,
-      formatted_value: format_metric_value(val, is_duration, func),
-      buckets,
-    })
   }
   { metric_name: metric_func_name(func), is_duration, window_secs, series, }
 }

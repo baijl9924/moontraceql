@@ -8,11 +8,17 @@ import {
 // Values
 pub fn format_duration_ns(Int64) -> String
 
-pub fn parse_otlp_auto(String) -> TraceStore raise OtlpParseError
+pub fn is_all_zero_id(String) -> Bool
 
-pub fn parse_otlp_json(String) -> TraceStore raise OtlpParseError
+pub fn is_valid_hex_id(String, Int32) -> Bool
 
-pub fn parse_otlp_ndjson(String) -> TraceStore raise OtlpParseError
+pub fn normalize_id(String) -> String
+
+pub fn parse_otlp_auto(String, strict? : Bool) -> TraceStore raise OtlpParseError
+
+pub fn parse_otlp_json(String, strict? : Bool) -> TraceStore raise OtlpParseError
+
+pub fn parse_otlp_ndjson(String, strict? : Bool) -> TraceStore raise OtlpParseError
 
 // Errors
 #derive(Eq, @debug.Debug)
@@ -32,6 +38,9 @@ pub(all) enum AttrValue {
   Duration(Int64)
   Status(SpanStatus)
   Kind(SpanKind)
+  Array(Array[AttrValue])
+  KvList(Array[(String, AttrValue)])
+  Bytes(String)
   Nil
 }
 pub fn AttrValue::as_number(Self) -> Double?
@@ -113,7 +122,11 @@ pub impl Show for SpanStatus
 pub(all) struct Trace {
   trace_id : String
   spans : Array[Span]
+  dfs_order : Array[Int32]
   root_index : Int32
+  root_count : Int32
+  orphan_count : Int32
+  clock_skew_count : Int32
   root_name : String
   root_service_name : String
   start_time_unix_nano : Int64

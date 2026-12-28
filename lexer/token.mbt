@@ -58,6 +58,11 @@ pub(all) enum TokenKind {
   BangLt // !< (not parent)
   BangShiftRight // !>> (not descendant)
   BangShiftLeft // !<< (not ancestor)
+  AmpGt // &> (union child)
+  AmpLt // &< (union parent)
+  AmpShiftRight // &>> (union descendant)
+  AmpShiftLeft // &<< (union ancestor)
+  AmpTilde // &~ (union sibling)
   // Arithmetic operators
   Plus // +
   Minus // -

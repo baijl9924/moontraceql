@@ -43,7 +43,9 @@ priv enum Inst {
 
 ///|
 /// Compiled linear-time Thompson NFA regular expression.
-/// Guaranteed O(n * m) matching without catastrophic backtracking (ReDoS-proof).
+/// Uses bounded NFA compilation and generation-stamped state execution (no
+/// exponential backtracking). Supports a practical RE2-style subset with ASCII
+/// case-folding `(?i)` and bounded input/nesting limits.
 pub struct Regex {
   pattern : String
   priv program : Array[Inst]
@@ -69,11 +71,18 @@ pub fn Regex::instruction_count(self : Regex) -> Int32 {
 }
 
 ///|
+const MAX_PATTERN_LEN : Int32 = 4096
+
+///|
+const MAX_GROUP_DEPTH : Int32 = 64
+
+///|
 priv struct Parser {
   chars : Array[Char]
   mut pos : Int32
   mut case_insensitive : Bool
   mut has_meta : Bool
+  mut group_depth : Int32
 }
 
 ///|
@@ -83,6 +92,7 @@ fn Parser::new(pattern : String) -> Parser {
     pos: 0,
     case_insensitive: false,
     has_meta: false,
+    group_depth: 0,
   }
 }
 
@@ -313,7 +323,15 @@ fn Parser::parse_atom(self : Parser) -> Node raise RegexError {
         // `(?i)` toggles case insensitivity for the remainder of the current group.
         return Empty
       }
+      if self.group_depth >= MAX_GROUP_DEPTH {
+        raise InvalidPattern(
+          "Regex group nesting exceeds maximum depth (\{MAX_GROUP_DEPTH})",
+          start,
+        )
+      }
+      self.group_depth = self.group_depth + 1
       let inner = self.parse_alt()
+      self.group_depth = self.group_depth - 1
       if self.advance() != Some(')') {
         raise InvalidPattern("Unclosed group `(`", start)
       }
@@ -558,8 +576,14 @@ fn emit_node(
 }
 
 ///|
-/// Compiles a TraceQL / RE2-compatible regular expression into a Thompson NFA.
+/// Compiles a TraceQL / RE2-subset regular expression into a bounded Thompson NFA.
 pub fn Regex::compile(pattern : String) -> Regex raise RegexError {
+  if pattern.length() > MAX_PATTERN_LEN {
+    raise InvalidPattern(
+      "Regex pattern exceeds maximum length (\{MAX_PATTERN_LEN} chars)",
+      0,
+    )
+  }
   let parser = Parser::new(pattern)
   let ast = parser.parse_alt()
   if parser.pos < parser.chars.length() {
@@ -618,34 +642,32 @@ fn add_state(
   states : Array[Int32],
   visited : Array[Int32],
   gen : Int32,
-  pc : Int32,
+  start_pc : Int32,
   pos : Int32,
   len : Int32,
 ) -> Unit {
-  if pc < 0 || pc >= program.length() || visited[pc] == gen {
-    return
-  }
-  visited[pc] = gen
-  match program[pc] {
-    Jmp(target) => add_state(program, states, visited, gen, target, pos, len)
-    Split(a, b) => {
-      add_state(program, states, visited, gen, a, pos, len)
-      add_state(program, states, visited, gen, b, pos, len)
+  let work : Array[Int32] = [start_pc]
+  while work.length() > 0 {
+    let pc = work.pop().unwrap()
+    if pc < 0 || pc >= program.length() || visited[pc] == gen {
+      continue
     }
-    AssertStart =>
-      if pos == 0 {
-        add_state(program, states, visited, gen, pc + 1, pos, len)
+    visited[pc] = gen
+    match program[pc] {
+      Jmp(target) => work.push(target)
+      Split(a, b) => {
+        work.push(b)
+        work.push(a)
       }
-    AssertEnd =>
-      if pos == len {
-        add_state(program, states, visited, gen, pc + 1, pos, len)
-      }
-    _ => states.push(pc)
+      AssertStart => if pos == 0 { work.push(pc + 1) }
+      AssertEnd => if pos == len { work.push(pc + 1) }
+      _ => states.push(pc)
+    }
   }
 }
 
 ///|
-/// Unanchored substring match (standard RE2 / TraceQL `=~` semantics).
+/// Unanchored substring match (searches for a match anywhere inside `input`).
 pub fn Regex::is_match(self : Regex, input : String) -> Bool {
   let chars = input.to_array()
   let n = chars.length()

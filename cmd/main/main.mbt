@@ -34,6 +34,7 @@ fn print_usage() -> Unit {
 priv struct CliFlags {
   mut file_path : String?
   mut json_mode : Bool
+  mut strict_mode : Bool
   mut flag_error : String?
   positionals : Array[String]
 }
@@ -56,6 +57,7 @@ fn parse_flags(args : Array[String], start : Int32) -> CliFlags {
   let flags : CliFlags = {
     file_path: None,
     json_mode: false,
+    strict_mode: false,
     flag_error: None,
     positionals: [],
   }
@@ -64,6 +66,9 @@ fn parse_flags(args : Array[String], start : Int32) -> CliFlags {
     let a = args[i]
     if a == "--json" {
       flags.json_mode = true
+      i = i + 1
+    } else if a == "--strict" {
+      flags.strict_mode = true
       i = i + 1
     } else if a == "--file" || a == "-f" {
       if i + 1 < args.length() && !args[i + 1].has_prefix("-") {
@@ -82,7 +87,10 @@ fn parse_flags(args : Array[String], start : Int32) -> CliFlags {
 }
 
 ///|
-fn load_store(file_path : String?) -> Result[@model.TraceStore, String] {
+fn load_store(
+  file_path : String?,
+  strict : Bool,
+) -> Result[@model.TraceStore, String] {
   let payload = match file_path {
     Some(path) =>
       match read_text_file(path) {
@@ -91,7 +99,7 @@ fn load_store(file_path : String?) -> Result[@model.TraceStore, String] {
       }
     None => @tql.extended_otlp_ndjson_dataset()
   }
-  let parsed = Ok(@tql.parse_otlp_auto(payload)) catch {
+  let parsed = Ok(@tql.parse_otlp_auto(payload, strict~)) catch {
     err => Err(Show::to_string(err))
   }
   parsed
@@ -129,8 +137,8 @@ fn run_demo() -> Unit {
       "{ resource.service.name = \"mcp-search-server\" } | count() >= 3 | select(span.gen_ai.tool.name, duration, status)",
     ),
     (
-      "4. Negated Structural Health Check (Gateway traces with NO error descendants)",
-      "{ resource.service.name = \"api-gateway\" } !>> { status = error } | select(resource.service.name, span.http.status_code, duration)",
+      "4. Negated Structural Health Check (Gateway spans with NO error descendants)",
+      "{ status = error } !<< { resource.service.name = \"api-gateway\" } | select(resource.service.name, span.http.status_code, duration)",
     ),
     (
       "5. TraceQL Metrics: P95 Latency by Service", "{} | quantile_over_time(duration, 0.95) by (resource.service.name)",
@@ -238,7 +246,7 @@ fn main {
     "demo" => run_demo()
     "help" | "--help" | "-h" => print_usage()
     "stats" =>
-      match load_store(flags.file_path) {
+      match load_store(flags.file_path, flags.strict_mode) {
         Err(msg) => fail_cli(flags.json_mode, msg)
         Ok(store) =>
           if flags.json_mode {
@@ -275,7 +283,7 @@ fn main {
       let q = flags.positionals[0]
       let diags = Ok(@tql.lint_query(q)) catch { e => Err(Show::to_string(e)) }
       match diags {
-        Ok(list) =>
+        Ok(list) => {
           if flags.json_mode {
             println(@tql.diagnostics_to_json(list).stringify())
           } else if list.length() == 0 {
@@ -285,6 +293,10 @@ fn main {
               println(Show::to_string(list[i]))
             }
           }
+          if @linter.has_errors(list) {
+            @env.exit(1)
+          }
+        }
         Err(msg) => fail_cli(flags.json_mode, msg)
       }
     }
@@ -297,7 +309,7 @@ fn main {
         return
       }
       let q = flags.positionals[0]
-      let store = match load_store(flags.file_path) {
+      let store = match load_store(flags.file_path, flags.strict_mode) {
         Ok(s) => s
         Err(msg) => {
           fail_cli(flags.json_mode, msg)
@@ -350,7 +362,7 @@ fn main {
         )
         return
       }
-      let store = match load_store(flags.file_path) {
+      let store = match load_store(flags.file_path, flags.strict_mode) {
         Ok(s) => s
         Err(msg) => {
           fail_cli(flags.json_mode, msg)
@@ -375,7 +387,7 @@ fn main {
       }
     }
     "waterfall" => {
-      let store = match load_store(flags.file_path) {
+      let store = match load_store(flags.file_path, flags.strict_mode) {
         Ok(s) => s
         Err(msg) => {
           fail_cli(flags.json_mode, msg)

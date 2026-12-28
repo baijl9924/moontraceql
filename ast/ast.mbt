@@ -19,6 +19,8 @@ pub(all) enum Intrinsic {
   Status
   StatusMessage
   Kind
+  SpanId
+  TraceId
   RootName
   RootServiceName
   TraceDuration
@@ -99,6 +101,11 @@ pub(all) enum StructuralOp {
   NotAncestor // !<<
   NotParent // !<
   NotSibling // !~
+  UnionDescendant // &>>
+  UnionChild // &>
+  UnionAncestor // &<<
+  UnionParent // &<
+  UnionSibling // &~
   Union // &&
   Or // ||
 }
@@ -132,7 +139,7 @@ pub(all) enum MetricFunc {
   MinOverTime
   MaxOverTime
   SumOverTime
-  QuantileOverTime(Double)
+  QuantileOverTime(Array[Double])
   HistogramOverTime
 }
 

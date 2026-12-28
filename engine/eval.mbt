@@ -3,6 +3,7 @@
 #derive(Eq, Debug)
 pub(all) suberror EvalError {
   InvalidRegex(String)
+  InvalidQuery(String)
   RuntimeError(String)
 }
 
@@ -10,6 +11,7 @@ pub(all) suberror EvalError {
 pub impl Show for EvalError with fn output(self, logger) {
   match self {
     InvalidRegex(msg) => logger.write_string("Eval regex error: \{msg}")
+    InvalidQuery(msg) => logger.write_string("Eval query error: \{msg}")
     RuntimeError(msg) => logger.write_string("Eval runtime error: \{msg}")
   }
 }
@@ -50,12 +52,16 @@ pub(all) struct HistogramBucket {
 }
 
 ///|
-/// A single grouped time-series entry produced by a TraceQL Metrics query.
+/// A single grouped snapshot metric series produced by a TraceQL Metrics query.
+/// `value` is `None` when no matched spans had a numeric value for the target attribute.
 #derive(Eq, Debug)
 pub(all) struct MetricSeries {
   labels : Array[(String, String)]
-  value : Double
+  value : Double?
+  /// Valid numeric observations for value metrics (or matched spans for rate/count_over_time).
   sample_count : Int32
+  /// Total matched spans in this label group (including spans missing the metric attribute).
+  matched_span_count : Int32
   formatted_value : String
   buckets : Array[HistogramBucket]
 }
@@ -96,6 +102,8 @@ pub fn resolve_intrinsic(
         Str(span.status_message)
       }
     Kind => Kind(span.kind)
+    SpanId => Str(span.span_id)
+    TraceId => Str(trace.trace_id)
     RootName => Str(trace.root_name)
     RootServiceName => Str(trace.root_service_name)
     TraceDuration => Duration(trace.trace_duration_ns)
@@ -304,6 +312,9 @@ fn is_truthy(v : @model.AttrValue) -> Bool {
     Float(f) => f != 0.0
     Duration(ns) => ns != 0L
     Str(s) => !s.is_empty()
+    Array(items) => items.length() > 0
+    KvList(entries) => entries.length() > 0
+    Bytes(b64) => !b64.is_empty()
     Status(_) | Kind(_) => true
   }
 }
@@ -326,6 +337,9 @@ fn values_equal(a : @model.AttrValue, b : @model.AttrValue) -> Bool {
     (Str(x), Status(y)) => x.to_lower() == y.to_string()
     (Kind(x), Str(y)) => x.to_string() == y.to_lower()
     (Str(x), Kind(y)) => x.to_lower() == y.to_string()
+    (Array(x), Array(y)) => x == y
+    (KvList(x), KvList(y)) => x == y
+    (Bytes(x), Bytes(y)) => x == y
     _ => false
   }
 }
@@ -419,7 +433,8 @@ fn match_regex_val(
       compiled
     }
   }
-  re.is_match(text)
+  // TraceQL regex comparisons (=~ / !~) use full-string matching (anchored ^...$).
+  re.is_full_match(text)
 }
 
 ///|
@@ -642,30 +657,139 @@ fn dedup_spansets(sets : Array[Array[Int32]]) -> Array[Array[Int32]] {
 }
 
 ///|
-fn check_structural_relation(
-  trace : @model.Trace,
-  op : @ast.StructuralOp,
-  left_set : Array[Int32],
-  right_set : Array[Int32],
-) -> Bool {
-  for i = 0; i < left_set.length(); i = i + 1 {
-    let lspan = trace.spans[left_set[i]]
-    for j = 0; j < right_set.length(); j = j + 1 {
-      let rspan = trace.spans[right_set[j]]
-      let matched = match op {
-        Descendant | NotDescendant => lspan.is_ancestor_of(rspan)
-        Child | NotChild => lspan.is_parent_of(rspan)
-        Ancestor | NotAncestor => lspan.is_descendant_of(rspan)
-        Parent | NotParent => lspan.is_child_of(rspan)
-        Sibling | NotSibling => lspan.is_sibling_of(rspan)
-        _ => false
-      }
-      if matched {
-        return true
+fn mark_spanset_members(n : Int32, sets : Array[Array[Int32]]) -> Array[Bool] {
+  let mask : Array[Bool] = Array::make(n, false)
+  for i = 0; i < sets.length(); i = i + 1 {
+    let s = sets[i]
+    for j = 0; j < s.length(); j = j + 1 {
+      let idx = s[j]
+      if idx >= 0 && idx < n {
+        mask[idx] = true
       }
     }
   }
-  false
+  mask
+}
+
+///|
+/// O(N) Euler-preorder sweep: marks spans that have at least one strict ancestor in `in_set`.
+fn compute_has_ancestor(
+  trace : @model.Trace,
+  in_set : Array[Bool],
+) -> Array[Bool] {
+  let n = trace.spans.length()
+  let result : Array[Bool] = Array::make(n, false)
+  let active_rights : Array[Int32] = []
+  for k = 0; k < trace.dfs_order.length(); k = k + 1 {
+    let idx = trace.dfs_order[k]
+    let sp = trace.spans[idx]
+    while active_rights.length() > 0 &&
+          active_rights[active_rights.length() - 1] < sp.nested_set_right {
+      ignore(active_rights.pop())
+    }
+    if active_rights.length() > 0 {
+      result[idx] = true
+    }
+    if in_set[idx] {
+      active_rights.push(sp.nested_set_right)
+    }
+  }
+  result
+}
+
+///|
+/// O(N) reverse Euler-order sweep: marks spans that have at least one strict descendant in `in_set`.
+fn compute_has_descendant(
+  trace : @model.Trace,
+  in_set : Array[Bool],
+) -> Array[Bool] {
+  let n = trace.spans.length()
+  let has_desc : Array[Bool] = Array::make(n, false)
+  let in_subtree : Array[Bool] = Array::make(n, false)
+  for k = trace.dfs_order.length() - 1; k >= 0; k = k - 1 {
+    let idx = trace.dfs_order[k]
+    let sp = trace.spans[idx]
+    let children = sp.children
+    let mut found = false
+    for j = 0; j < children.length(); j = j + 1 {
+      let c = children[j]
+      let csp = trace.spans[c]
+      if sp.nested_set_left < csp.nested_set_left &&
+        csp.nested_set_right < sp.nested_set_right &&
+        in_subtree[c] {
+        found = true
+        break
+      }
+    }
+    has_desc[idx] = found
+    in_subtree[idx] = found || in_set[idx]
+  }
+  has_desc
+}
+
+///|
+/// O(N) direct-parent check: marks spans whose direct parent is in `in_set`.
+fn compute_has_parent_in(
+  trace : @model.Trace,
+  in_set : Array[Bool],
+) -> Array[Bool] {
+  let n = trace.spans.length()
+  let result : Array[Bool] = Array::make(n, false)
+  for i = 0; i < n; i = i + 1 {
+    let p = trace.spans[i].parent_index
+    if p >= 0 && p < n && in_set[p] {
+      result[i] = true
+    }
+  }
+  result
+}
+
+///|
+/// O(N) direct-child check: marks spans that have at least one direct child in `in_set`.
+fn compute_has_child_in(
+  trace : @model.Trace,
+  in_set : Array[Bool],
+) -> Array[Bool] {
+  let n = trace.spans.length()
+  let result : Array[Bool] = Array::make(n, false)
+  for i = 0; i < n; i = i + 1 {
+    if in_set[i] {
+      let p = trace.spans[i].parent_index
+      if p >= 0 && p < n {
+        result[p] = true
+      }
+    }
+  }
+  result
+}
+
+///|
+/// O(N) sibling check: marks spans sharing a `parent_index` with a distinct span in `in_set`.
+fn compute_has_sibling_in(
+  trace : @model.Trace,
+  in_set : Array[Bool],
+) -> Array[Bool] {
+  let n = trace.spans.length()
+  let counts : Array[Int32] = Array::make(n + 1, 0)
+  for i = 0; i < n; i = i + 1 {
+    if in_set[i] {
+      let slot = trace.spans[i].parent_index + 1
+      if slot >= 0 && slot <= n {
+        counts[slot] = counts[slot] + 1
+      }
+    }
+  }
+  let result : Array[Bool] = Array::make(n, false)
+  for i = 0; i < n; i = i + 1 {
+    let slot = trace.spans[i].parent_index + 1
+    if slot >= 0 && slot <= n {
+      let c = counts[slot]
+      if c > 1 || (c == 1 && !in_set[i]) {
+        result[i] = true
+      }
+    }
+  }
+  result
 }
 
 ///|
@@ -674,10 +798,11 @@ fn eval_spanset_on_trace(
   expr : @ast.SpansetExpr,
   regex_cache : Map[String, @regex.Regex],
 ) -> Array[Array[Int32]] raise EvalError {
+  let n = trace.spans.length()
   match expr {
     Selector(field_expr, _) => {
       let matched : Array[Array[Int32]] = []
-      for i = 0; i < trace.spans.length(); i = i + 1 {
+      for i = 0; i < n; i = i + 1 {
         let sp = trace.spans[i]
         let ok = is_truthy(eval_field_value(trace, sp, field_expr, regex_cache))
         if ok {
@@ -704,57 +829,124 @@ fn eval_spanset_on_trace(
           if left_sets.length() == 0 || right_sets.length() == 0 {
             return []
           }
-          // Combine all left & right spansets present in the trace
-          let merged_l : Array[Int32] = []
-          for i = 0; i < left_sets.length(); i = i + 1 {
-            for j = 0; j < left_sets[i].length(); j = j + 1 {
-              merged_l.push(left_sets[i][j])
-            }
-          }
-          let merged_r : Array[Int32] = []
-          for i = 0; i < right_sets.length(); i = i + 1 {
-            for j = 0; j < right_sets[i].length(); j = j + 1 {
-              merged_r.push(right_sets[i][j])
-            }
-          }
+          let merged_l = flatten_spansets(left_sets)
+          let merged_r = flatten_spansets(right_sets)
           [merge_span_indices(merged_l, merged_r)]
         }
         Descendant | Child | Ancestor | Parent | Sibling => {
+          // Tempo 2.9.x standard structural operators filter and return RHS spansets only.
+          if left_sets.length() == 0 || right_sets.length() == 0 {
+            return []
+          }
+          let in_left = mark_spanset_members(n, left_sets)
+          let rhs_hit = match op {
+            Descendant => compute_has_ancestor(trace, in_left)
+            Child => compute_has_parent_in(trace, in_left)
+            Ancestor => compute_has_descendant(trace, in_left)
+            Parent => compute_has_child_in(trace, in_left)
+            Sibling => compute_has_sibling_in(trace, in_left)
+            _ => Array::make(n, false)
+          }
           let results : Array[Array[Int32]] = []
-          for i = 0; i < left_sets.length(); i = i + 1 {
-            for j = 0; j < right_sets.length(); j = j + 1 {
-              if check_structural_relation(
-                  trace,
-                  op,
-                  left_sets[i],
-                  right_sets[j],
-                ) {
-                results.push(merge_span_indices(left_sets[i], right_sets[j]))
+          for j = 0; j < right_sets.length(); j = j + 1 {
+            let rs = right_sets[j]
+            let mut matched = false
+            for k = 0; k < rs.length(); k = k + 1 {
+              if rhs_hit[rs[k]] {
+                matched = true
+                break
               }
+            }
+            if matched {
+              results.push(rs)
             }
           }
           dedup_spansets(results)
         }
         NotDescendant | NotChild | NotAncestor | NotParent | NotSibling => {
+          // Tempo 2.9.x negated structural operators return RHS spansets that do NOT satisfy the relation.
+          if right_sets.length() == 0 {
+            return []
+          }
+          if left_sets.length() == 0 {
+            return dedup_spansets(right_sets)
+          }
+          let in_left = mark_spanset_members(n, left_sets)
+          let rhs_hit = match op {
+            NotDescendant => compute_has_ancestor(trace, in_left)
+            NotChild => compute_has_parent_in(trace, in_left)
+            NotAncestor => compute_has_descendant(trace, in_left)
+            NotParent => compute_has_child_in(trace, in_left)
+            NotSibling => compute_has_sibling_in(trace, in_left)
+            _ => Array::make(n, false)
+          }
           let results : Array[Array[Int32]] = []
-          for i = 0; i < left_sets.length(); i = i + 1 {
+          for j = 0; j < right_sets.length(); j = j + 1 {
+            let rs = right_sets[j]
             let mut any_hit = false
-            for j = 0; j < right_sets.length(); j = j + 1 {
-              if check_structural_relation(
-                  trace,
-                  op,
-                  left_sets[i],
-                  right_sets[j],
-                ) {
+            for k = 0; k < rs.length(); k = k + 1 {
+              if rhs_hit[rs[k]] {
                 any_hit = true
                 break
               }
             }
             if !any_hit {
-              results.push(left_sets[i])
+              results.push(rs)
             }
           }
           dedup_spansets(results)
+        }
+        UnionDescendant
+        | UnionChild
+        | UnionAncestor
+        | UnionParent
+        | UnionSibling => {
+          // Tempo 2.9.x bilateral union structural operators (&>>, &>, &<<, &<, &~)
+          // return participating spans from both LHS and RHS in O(N).
+          if left_sets.length() == 0 || right_sets.length() == 0 {
+            return []
+          }
+          let in_left = mark_spanset_members(n, left_sets)
+          let in_right = mark_spanset_members(n, right_sets)
+          let (rhs_hit, lhs_hit) = match op {
+            UnionDescendant =>
+              (
+                compute_has_ancestor(trace, in_left),
+                compute_has_descendant(trace, in_right),
+              )
+            UnionChild =>
+              (
+                compute_has_parent_in(trace, in_left),
+                compute_has_child_in(trace, in_right),
+              )
+            UnionAncestor =>
+              (
+                compute_has_descendant(trace, in_left),
+                compute_has_ancestor(trace, in_right),
+              )
+            UnionParent =>
+              (
+                compute_has_child_in(trace, in_left),
+                compute_has_parent_in(trace, in_right),
+              )
+            UnionSibling =>
+              (
+                compute_has_sibling_in(trace, in_left),
+                compute_has_sibling_in(trace, in_right),
+              )
+            _ => (Array::make(n, false), Array::make(n, false))
+          }
+          let combined : Array[Int32] = []
+          for i = 0; i < n; i = i + 1 {
+            if (in_left[i] && lhs_hit[i]) || (in_right[i] && rhs_hit[i]) {
+              combined.push(i)
+            }
+          }
+          if combined.length() == 0 {
+            []
+          } else {
+            [combined]
+          }
         }
       }
     }
@@ -932,7 +1124,7 @@ pub fn eval(
 ) -> EvalOutput raise EvalError {
   let regex_cache : Map[String, @regex.Regex] = Map([])
 
-  // Check if the query terminates with a TraceQL Metrics stage
+  // Check if the query terminates with a TraceQL Metrics stage and enforce pipeline invariants
   let mut metrics_stage : (
     @ast.MetricFunc,
     @ast.AttributeRef?,
@@ -940,10 +1132,32 @@ pub fn eval(
   )? = None
   let pre_stages : Array[@ast.PipelineStage] = []
   for i = 0; i < query.pipeline.length(); i = i + 1 {
+    if !(metrics_stage is None) {
+      raise InvalidQuery(
+        "Pipeline stage cannot follow a terminal TraceQL metrics stage",
+      )
+    }
     match query.pipeline[i] {
       MetricsOp(mfunc, attr_opt, group_by, _) => {
+        match mfunc {
+          QuantileOverTime(qs) => {
+            if qs.length() == 0 {
+              raise InvalidQuery(
+                "`quantile_over_time` requires at least one quantile parameter in [0.0, 1.0]",
+              )
+            }
+            for k = 0; k < qs.length(); k = k + 1 {
+              let p = qs[k]
+              if !(p >= 0.0 && p <= 1.0) {
+                raise InvalidQuery(
+                  "Quantile parameter `\{p}` must be in range [0.0, 1.0]",
+                )
+              }
+            }
+          }
+          _ => ()
+        }
         metrics_stage = Some((mfunc, attr_opt, group_by))
-        break
       }
       other => pre_stages.push(other)
     }

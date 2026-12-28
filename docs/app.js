@@ -6,22 +6,24 @@ const I18N = {
     engineReady: "MoonBit JS Engine Ready",
     heroTitle: "Interactive TraceQL v2 Playground",
     heroDesc:
-      "Run OpenTelemetry TraceQL v2 queries, static performance linting, critical-path waterfall analysis, latency diffing, and Thompson NFA ReDoS verification directly in your browser. Zero backend, zero external dependencies.",
+      "Run OpenTelemetry TraceQL v2 queries, static performance linting, critical-path waterfall analysis, latency diffing, and bounded Thompson NFA regex benchmarks directly in your browser. Zero backend, zero external dependencies.",
     kpiTraces: "Traces",
     kpiSpans: "Spans",
     kpiServices: "Services",
     kpiErrors: "Error Spans",
-    kpiLatency: "Engine Time",
+    kpiLatency: "Eval / Total",
     queryHeading: "TraceQL v2 Query & Presets",
+    staleBadge: "Edited · press Run",
     btnFormat: "Format",
     btnRun: "Run Query",
+    btnOpenWaterfall: "Open Waterfall",
     queryLabel: "TraceQL Expression",
     queryHint:
-      "Press Ctrl/Cmd + Enter to execute. Supports 18 intrinsics, 6 attribute scopes, parent.*, 12 structural operators, aggregates, and 8 TraceQL Metrics functions.",
+      "Press Ctrl/Cmd + Enter to execute. Supports Tempo 2.9.x span:/trace: intrinsics, 6 attribute scopes, parent.*, 15 structural operators (including &>> bilateral and negated), aggregates, and snapshot TraceQL Metrics.",
     tabResults: "Results & Linter",
     tabWaterfall: "Waterfall & Critical Path",
     tabDiff: "Trace Latency Diff",
-    tabData: "OTLP Data & ReDoS Lab",
+    tabData: "OTLP Data & NFA Lab",
     lintHeading: "Static Linter Diagnostics",
     outputHeading: "Query Output",
     selectTrace: "Inspect Trace",
@@ -36,108 +38,164 @@ const I18N = {
     diffBase: "Baseline Trace",
     diffCand: "Candidate Trace",
     diffPresetCheckout: "Checkout 200 vs 502",
-    diffPresetAgent: "Agent Fast vs N+1",
+    diffPresetAgent: "Agent Fast vs High-Fanout",
     btnCompare: "Compare",
     dataHeading: "Custom OTLP JSON / Collector NDJSON",
     btnUpload: "Upload File",
     btnReset: "Reset Sample",
     otlpHint:
       "Paste any OpenTelemetry OTLP/JSON (resourceSpans), simplified spans JSON, batch array, or multi-line Collector NDJSON. Everything stays local in your browser.",
+    strictIds: "Strict OTLP IDs (32/16 hex)",
     btnApplyData: "Parse & Re-Index Store",
-    redosHeading: "Thompson NFA ReDoS Immunity Lab",
-    redosBadge: "Guaranteed O(n*m)",
+    redosHeading: "Thompson NFA Regex Scaling Lab",
+    redosBadge: "Bounded NFA",
     redosDesc:
-      "Classic Cox pathological regex (a?){n}a{n} matched against a^n and rejected on a^(n-1)b. Backtracking engines hang exponentially near n=25; MoonTraceQL executes linearly inside MoonBit's NFA VM.",
+      "Classic Cox pathological regex (a?){n}a{n} matched against a^n and rejected on a^(n-1)b. Backtracking engines slow exponentially near n=25; MoonTraceQL executes without exponential backtracking inside a bounded Thompson NFA VM.",
     redosParam: "Repetition size n",
     btnRunOnce: "Run n",
     btnRunSweep: "Sweep n=10..35",
     footerNote:
       "MoonTraceQL (Apache-2.0) compiles pure MoonBit source directly to browser ESM via moon build --target js --release --strip web.",
     langSwitch: "中文",
+    notExecuted: "Not executed",
+    lintNotRun: "Static lint was not executed because query parsing failed.",
+    outputNotRun: "Execution did not run due to the error above.",
+    emptyQueryErr: "Query expression cannot be empty.",
+    lintPassed: "Static check passed: 0 errors, 0 warnings.",
+    lintBlockedBadge: "Blocked by lint errors",
+    lintBlockedBody:
+      "Execution halted due to static linter errors above. Fix the expression and re-run.",
+    noMatches: "No traces matched this query.",
+    diagUnit: (n) => `${n} diagnostic${n === 1 ? "" : "s"}`,
+    matchedMeta: (count, evalMs, totalMs) =>
+      `${count} trace(s) matched · eval ${evalMs.toFixed(2)} ms / total ${totalMs.toFixed(2)} ms`,
+    metricsMeta: (name, count, evalMs, totalMs) =>
+      `snapshot · ${name} · ${count} series · eval ${evalMs.toFixed(2)} ms / total ${totalMs.toFixed(2)} ms`,
+    suggestionPrefix: "Suggestion: ",
+    noNumericSamples: "No numeric samples",
+    unattributedNote: (dur) => `Unattributed outside selected root: ${dur}`,
+    findingErrorTrace: (traceId, spanName, dur, msg) =>
+      `Matched 1 trace (${traceId}): ${spanName} failed (${dur})${msg ? `: ${msg}` : ""}`,
+    findingMultiTraces: (traceCount, spanCount) =>
+      `Matched ${traceCount} trace(s) and ${spanCount} span(s).`,
+    findingMetrics: (name, seriesCount) =>
+      `Snapshot metric ${name} produced ${seriesCount} series.`,
   },
   zh: {
     subtitle: "纯 MoonBit OpenTelemetry TraceQL v2 引擎（浏览器端编译实跑）",
     engineReady: "MoonBit JS 引擎已就绪",
     heroTitle: "MoonTraceQL 交互式在线演练场",
     heroDesc:
-      "直接在浏览器中运行 MoonBit 编译生成的 TraceQL v2 查询引擎、静态性能 Linter、关键路径瀑布图、双链路延迟 Diff 与 Thompson NFA 防 ReDoS 实测。零后端、零外部依赖。",
+      "直接在浏览器中运行 MoonBit 编译生成的 TraceQL v2 查询引擎、静态性能 Linter、关键路径瀑布图、双链路延迟 Diff 与有界 Thompson NFA 正则实测。零后端、零外部依赖。",
     kpiTraces: "链路数",
     kpiSpans: "Span 数",
     kpiServices: "服务数",
     kpiErrors: "报错 Span",
-    kpiLatency: "引擎耗时",
+    kpiLatency: "求值 / 总耗时",
     queryHeading: "TraceQL v2 查询与预设场景",
+    staleBadge: "已修改 · 点击运行",
     btnFormat: "规范格式化",
     btnRun: "运行查询",
+    btnOpenWaterfall: "定位到瀑布图",
     queryLabel: "TraceQL 查询表达式",
     queryHint:
-      "按 Ctrl/Cmd + Enter 执行。支持 18 个内置字段、6 种属性作用域、parent.*、12 种结构算子、聚合管道与 8 种 TraceQL Metrics 算子。",
+      "按 Ctrl/Cmd + Enter 执行。支持 Tempo 2.9.x 风格的 span:/trace: 内置字段、6 种属性作用域、parent.*、15 种结构算子（含 &>> 双侧与取反）、聚合管道与快照 TraceQL Metrics。",
     tabResults: "查询结果与静态检查",
     tabWaterfall: "瀑布图与关键路径",
     tabDiff: "双链路延迟 Diff",
-    tabData: "OTLP 数据与 ReDoS 实验",
+    tabData: "OTLP 数据与 NFA 实验",
     lintHeading: "静态语义与性能 Linter 诊断",
     outputHeading: "查询执行输出",
     selectTrace: "选择要诊断的链路",
     legendCrit: "关键路径",
     legendMatch: "查询命中",
     legendErr: "异常 Span",
-    cpHeading: "关键路径服务瓶颈占比",
+    cpHeading: "关键路径服务瓶颈占比（基于父子区间推断）",
     timelineHeading: "交互式 Span 瀑布时间轴",
     timelineHint: "点击任意 Span 行查看完整 OpenTelemetry 属性、事件、链接与欧拉序树坐标。",
     inspectorHeading: "Span 属性检视器",
     diffBase: "基准链路 (Baseline)",
     diffCand: "对比链路 (Candidate)",
     diffPresetCheckout: "结账 200 vs 502",
-    diffPresetAgent: "Agent 正常 vs N+1",
+    diffPresetAgent: "Agent 正常 vs 高频调用",
     btnCompare: "执行 Diff 对比",
     dataHeading: "自定义 OTLP JSON / Collector NDJSON",
     btnUpload: "上传本地文件",
     btnReset: "恢复默认样例",
     otlpHint:
       "粘贴或上传标准 OTLP/JSON、多行 Collector NDJSON 或简化 spans JSON，100% 在本地浏览器内解析建索引。",
+    strictIds: "严格 OTLP ID 校验（32/16 位十六进制）",
     btnApplyData: "重新解析并建索引",
-    redosHeading: "Thompson NFA 防 ReDoS 线性实测",
-    redosBadge: "保证 O(n*m)",
+    redosHeading: "Thompson NFA 正则线性扩展实测",
+    redosBadge: "有界 NFA",
     redosDesc:
-      "用经典灾难回溯正则 (a?){n}a{n} 对抗 a^n 与 a^(n-1)b。传统回溯正则在 n=25 附近即指数级卡死，MoonTraceQL 的 NFA 虚拟机保持线性毫秒级完成。",
+      "用经典回溯陷阱正则 (a?){n}a{n} 对抗 a^n 与 a^(n-1)b。回溯引擎在 n=25 附近呈指数级变慢，MoonTraceQL 的有界 NFA 虚拟机无指数回溯并保持毫秒级完成。",
     redosParam: "重复规模 n",
     btnRunOnce: "测试当前 n",
     btnRunSweep: "扫描 n=10..35",
     footerNote:
       "MoonTraceQL (Apache-2.0) 由纯 MoonBit 源码经 moon build --target js --release --strip web 编译驱动。",
     langSwitch: "EN",
+    notExecuted: "未执行",
+    lintNotRun: "查询语法解析失败，未执行静态检查。",
+    outputNotRun: "由于上方错误，本次查询未执行。",
+    emptyQueryErr: "查询表达式不能为空。",
+    lintPassed: "静态检查通过：0 错误、0 警告。",
+    lintBlockedBadge: "因静态错误中止执行",
+    lintBlockedBody: "存在静态错误（E001-E006），请修复后重新运行。",
+    noMatches: "没有匹配到符合条件的链路。",
+    diagUnit: (n) => `${n} 条诊断`,
+    matchedMeta: (count, evalMs, totalMs) =>
+      `命中 ${count} 条链路 · 求值 ${evalMs.toFixed(2)} ms / 总计 ${totalMs.toFixed(2)} ms`,
+    metricsMeta: (name, count, evalMs, totalMs) =>
+      `快照指标 · ${name} · ${count} 条序列 · 求值 ${evalMs.toFixed(2)} ms / 总计 ${totalMs.toFixed(2)} ms`,
+    suggestionPrefix: "建议：",
+    noNumericSamples: "无有效数值样本",
+    unattributedNote: (dur) => `未归因时长（所选根节点之外）：${dur}`,
+    findingErrorTrace: (traceId, spanName, dur, msg) =>
+      `命中 1 条链路（${traceId}）：${spanName} 失败（耗时 ${dur}）${msg ? `，原因：${msg}` : ""}`,
+    findingMultiTraces: (traceCount, spanCount) =>
+      `命中 ${traceCount} 条链路、共 ${spanCount} 个 Span。`,
+    findingMetrics: (name, seriesCount) =>
+      `快照指标 ${name} 返回 ${seriesCount} 条序列。`,
   },
 };
 
 const PRESETS = [
   {
-    id: "checkout-err",
-    labelEn: "Gateway -> Postgres Error",
-    labelZh: "网关 -> 数据库报错",
-    query:
-      '{ resource.service.name = "api-gateway" } >> { span.db.system = "postgresql" && status = error } | select(resource.service.name, name, duration, status)',
-  },
-  {
     id: "agent-guardrail",
-    labelEn: "AI Agent MCP Guardrail",
-    labelZh: "AI Agent MCP 越权拦截",
+    labelEn: "AI Agent Failing SQL Tool",
+    labelZh: "AI Agent 失败 SQL 工具",
     query:
-      '{ resource.service.name = "agent-orchestrator" && span.gen_ai.usage.output_tokens > 800 } >> { span.gen_ai.tool.name =~ "^sql_.*" && status = error } | select(resource.service.name, span.gen_ai.tool.name, statusMessage)',
+      '{ resource.service.name = "agent-orchestrator" && span.gen_ai.usage.output_tokens > 800 } >> { span.gen_ai.tool.name =~ "sql_.*" && span:status = error } | select(resource.service.name, span.gen_ai.tool.name, statusMessage)',
   },
   {
-    id: "agent-nplus1",
-    labelEn: "AI Agent N+1 Tool Loop",
-    labelZh: "AI Agent N+1 工具循环",
+    id: "checkout-err",
+    labelEn: "Gateway >> Postgres Error",
+    labelZh: "网关 >> 数据库报错",
     query:
-      '{ resource.service.name = "mcp-search-server" } | count() >= 3 | select(span.gen_ai.tool.name, duration, status)',
+      '{ resource.service.name = "api-gateway" } >> { span.db.system = "postgresql" && span:status = error } | count() = 1 | select(resource.service.name, name, span:duration, span:status)',
+  },
+  {
+    id: "bilateral-union",
+    labelEn: "Bilateral Context (&>>)",
+    labelZh: "双侧结构上下文 (&>>)",
+    query:
+      '{ resource.service.name = "api-gateway" } &>> { span.db.system = "postgresql" && span:status = error } | select(resource.service.name, name, span:duration)',
+  },
+  {
+    id: "agent-fanout",
+    labelEn: "High MCP Call Count",
+    labelZh: "高频 MCP 调用筛选",
+    query:
+      '{ resource.service.name = "mcp-search-server" } | count() >= 3 | select(span.gen_ai.tool.name, span:duration, span:status)',
   },
   {
     id: "healthy-check",
-    labelEn: "Healthy (!>> error)",
-    labelZh: "健康链路 (!>> error)",
+    labelEn: "Healthy Gateways (!<<)",
+    labelZh: "无报错下游网关 (!<<)",
     query:
-      '{ resource.service.name = "api-gateway" } !>> { status = error } | select(resource.service.name, span.http.status_code, duration)',
+      '{ span:status = error } !<< { resource.service.name = "api-gateway" } | select(resource.service.name, span.http.status_code, span:duration)',
   },
   {
     id: "event-parent",
@@ -148,15 +206,9 @@ const PRESETS = [
   },
   {
     id: "metrics-p95",
-    labelEn: "Metrics: P95 by Service",
-    labelZh: "指标: 分服务 P95 延迟",
-    query: "{} | quantile_over_time(duration, 0.95) by (resource.service.name)",
-  },
-  {
-    id: "metrics-hist",
-    labelEn: "Metrics: Latency Histogram",
-    labelZh: "指标: 支付延迟直方图",
-    query: '{ resource.service.name = "payment-svc" } | histogram_over_time(duration)',
+    labelEn: "Snapshot P50/P95 by Service",
+    labelZh: "快照指标: 分服务 P50/P95",
+    query: "{} | quantile_over_time(span:duration, 0.5, 0.95) by (resource.service.name)",
   },
   {
     id: "linter-demo",
@@ -170,13 +222,20 @@ const state = {
   lang: "en",
   theme: "auto",
   otlpText: "",
+  strictOtlp: false,
   activePreset: "agent-guardrail",
-  storeWaterfalls: {},
-  lastMatchedWaterfalls: {},
+  matchedIdsByTrace: {},
+  waterfallCache: {},
   selectedTraceId: "tr-agent-guardrail",
   selectedSpanId: null,
   redosRows: [],
+  lastExecutedQuery: "",
+  lastAnalysis: null,
 };
+
+function t(key) {
+  return I18N[state.lang][key];
+}
 
 function el(tag, attrs = {}, children = []) {
   const node = document.createElement(tag);
@@ -215,12 +274,16 @@ function announce(msg) {
   });
 }
 
+function setStale(isStale) {
+  document.getElementById("stale-badge").hidden = !isStale;
+}
+
 function applyLanguage() {
   const dict = I18N[state.lang];
   document.documentElement.lang = state.lang === "zh" ? "zh-CN" : "en";
   for (const node of document.querySelectorAll("[data-i18n]")) {
     const key = node.getAttribute("data-i18n");
-    if (dict[key]) {
+    if (typeof dict[key] === "string") {
       node.textContent = dict[key];
     }
   }
@@ -279,18 +342,24 @@ function renderPresets() {
   }
 }
 
-function updateStoreKPIs(stats, elapsedMs) {
-  document.getElementById("kpi-traces").textContent = String(stats.trace_count);
-  document.getElementById("kpi-spans").textContent = String(stats.span_count);
-  document.getElementById("kpi-services").textContent = String(stats.service_count);
-  document.getElementById("kpi-errors").textContent = String(stats.error_span_count);
-  if (typeof elapsedMs === "number") {
-    document.getElementById("kpi-latency").textContent = `${elapsedMs.toFixed(2)} ms`;
+function updateStoreKPIs(stats, evalMs, totalMs) {
+  if (stats) {
+    document.getElementById("kpi-traces").textContent = String(stats.trace_count);
+    document.getElementById("kpi-spans").textContent = String(stats.span_count);
+    document.getElementById("kpi-services").textContent = String(stats.service_count);
+    document.getElementById("kpi-errors").textContent = String(stats.error_span_count);
+  }
+  if (typeof evalMs === "number" && typeof totalMs === "number") {
+    document.getElementById("kpi-latency").textContent = `${evalMs.toFixed(2)} / ${totalMs.toFixed(2)} ms`;
+  } else if (typeof evalMs === "number") {
+    document.getElementById("kpi-latency").textContent = `${evalMs.toFixed(2)} ms`;
+  } else {
+    document.getElementById("kpi-latency").textContent = "-";
   }
 }
 
 function populateTraceSelectors(traces) {
-  const ids = traces.map((t) => t.trace_id);
+  const ids = traces.map((tItem) => tItem.trace_id);
   const wfSelect = document.getElementById("waterfall-trace-select");
   const baseSelect = document.getElementById("diff-base-select");
   const candSelect = document.getElementById("diff-cand-select");
@@ -338,12 +407,53 @@ function populateTraceSelectors(traces) {
   agentBtn.disabled = !(ids.includes("tr-agent-fast") && ids.includes("tr-agent-n-plus-one"));
 }
 
+function clearExecutionOutputsOnError(stage, diags) {
+  document.getElementById("finding-banner").hidden = true;
+  document.getElementById("kpi-latency").textContent = "-";
+  state.matchedIdsByTrace = {};
+  state.waterfallCache = {};
+  state.lastAnalysis = null;
+
+  const diagBox = document.getElementById("diagnostics-container");
+  const lintBadge = document.getElementById("lint-count-badge");
+  clearNode(diagBox);
+  if (diags && diags.length > 0) {
+    renderDiagnostics(diags);
+  } else {
+    lintBadge.textContent = t("notExecuted");
+    lintBadge.className = "badge badge-neutral";
+    diagBox.appendChild(
+      el("div", {
+        className: "empty-state",
+        textContent: stage === "syntax" ? t("lintNotRun") : t("outputNotRun"),
+      }),
+    );
+  }
+
+  const resBox = document.getElementById("results-container");
+  const metaBadge = document.getElementById("result-meta-badge");
+  clearNode(resBox);
+  metaBadge.textContent = t("notExecuted");
+  metaBadge.className = "badge badge-err";
+  resBox.appendChild(
+    el("div", {
+      className: "empty-state",
+      textContent: t("outputNotRun"),
+    }),
+  );
+
+  // Refresh waterfall without stale matched-span highlights
+  if (state.selectedTraceId) {
+    renderWaterfallForTrace(state.selectedTraceId);
+  }
+}
+
 function renderDiagnostics(diags) {
   const container = document.getElementById("diagnostics-container");
   const badge = document.getElementById("lint-count-badge");
   clearNode(container);
 
-  badge.textContent = `${diags.length} diagnostic${diags.length === 1 ? "" : "s"}`;
+  badge.textContent = t("diagUnit")(diags.length);
   badge.className = "badge";
   const hasErr = diags.some((d) => d.severity === "error");
   const hasWarn = diags.some((d) => d.severity === "warning");
@@ -353,10 +463,7 @@ function renderDiagnostics(diags) {
     container.appendChild(
       el("div", {
         className: "empty-state",
-        textContent:
-          state.lang === "zh"
-            ? "静态检查通过：0 错误、0 警告。"
-            : "Static check passed: 0 errors, 0 warnings.",
+        textContent: t("lintPassed"),
       }),
     );
     return;
@@ -374,10 +481,57 @@ function renderDiagnostics(diags) {
       el("span", { className: "mono", textContent: `L${d.line}:C${d.col}` }),
       el("span", { textContent: d.message }),
       d.suggestion
-        ? el("span", { className: "diag-suggestion", textContent: `Suggestion: ${d.suggestion}` })
+        ? el("span", { className: "diag-suggestion", textContent: `${t("suggestionPrefix")}${d.suggestion}` })
         : null,
     ]);
     container.appendChild(row);
+  }
+}
+
+function renderFindingBanner(analysis) {
+  const banner = document.getElementById("finding-banner");
+  const textEl = document.getElementById("finding-text");
+  const jumpBtn = document.getElementById("btn-finding-waterfall");
+
+  if (!analysis || !analysis.ok || analysis.has_lint_errors || !analysis.result) {
+    banner.hidden = true;
+    return;
+  }
+
+  const res = analysis.result;
+  if (res.kind === "traces" && res.traces.length > 0) {
+    const firstTrace = res.traces[0];
+    const totalSpans = res.traces.reduce((acc, tr) => acc + tr.matched_span_ids.length, 0);
+    if (res.traces.length === 1 && firstTrace.rows.length > 0) {
+      const errRow = firstTrace.rows.find((r) => r.status === "error") || firstTrace.rows[0];
+      const msgField = errRow.fields && errRow.fields.statusMessage ? String(errRow.fields.statusMessage) : "";
+      if (errRow.status === "error") {
+        textEl.textContent = t("findingErrorTrace")(
+          firstTrace.trace_id,
+          `${errRow.service_name}:${errRow.span_name}`,
+          errRow.duration_formatted,
+          msgField,
+        );
+      } else {
+        textEl.textContent = t("findingMultiTraces")(1, totalSpans);
+      }
+    } else {
+      textEl.textContent = t("findingMultiTraces")(res.traces.length, totalSpans);
+    }
+    jumpBtn.hidden = false;
+    jumpBtn.onclick = () => {
+      state.selectedTraceId = firstTrace.trace_id;
+      document.getElementById("waterfall-trace-select").value = firstTrace.trace_id;
+      renderWaterfallForTrace(firstTrace.trace_id);
+      activateTab("tab-waterfall");
+    };
+    banner.hidden = false;
+  } else if (res.kind === "metrics") {
+    textEl.textContent = t("findingMetrics")(res.metric_name, res.series.length);
+    jumpBtn.hidden = true;
+    banner.hidden = false;
+  } else {
+    banner.hidden = true;
   }
 }
 
@@ -429,33 +583,30 @@ function renderQueryOutput(analysis) {
   clearNode(container);
 
   if (analysis.has_lint_errors || !analysis.result) {
-    metaBadge.textContent = "Execution blocked by lint errors";
+    metaBadge.textContent = t("lintBlockedBadge");
     metaBadge.className = "badge badge-err";
     container.appendChild(
       el("div", {
         className: "empty-state",
-        textContent:
-          state.lang === "zh"
-            ? "存在静态错误（E001–E006），请修复后重试。"
-            : "Execution halted due to static linter errors above. Fix the expression and re-run.",
+        textContent: t("lintBlockedBody"),
       }),
     );
     return;
   }
 
   const result = analysis.result;
+  const evalMs = typeof analysis.eval_ms === "number" ? analysis.eval_ms : 0;
+  const totalMs = typeof analysis.total_ms === "number" ? analysis.total_ms : evalMs;
+
   if (result.kind === "traces") {
-    metaBadge.textContent = `${result.matched_count} trace(s) matched in ${analysis.eval_ms.toFixed(2)} ms`;
+    metaBadge.textContent = t("matchedMeta")(result.matched_count, evalMs, totalMs);
     metaBadge.className = "badge badge-ok";
 
     if (result.traces.length === 0) {
       container.appendChild(
         el("div", {
           className: "empty-state",
-          textContent:
-            state.lang === "zh"
-              ? "没有匹配到符合条件的链路。"
-              : "No traces matched this query.",
+          textContent: t("noMatches"),
         }),
       );
       return;
@@ -467,7 +618,7 @@ function renderQueryOutput(analysis) {
       const inspectBtn = el("button", {
         type: "button",
         className: "btn btn-secondary",
-        textContent: state.lang === "zh" ? "查看瀑布图" : "Open Waterfall",
+        textContent: t("btnOpenWaterfall"),
       });
       inspectBtn.addEventListener("click", () => {
         state.selectedTraceId = tr.trace_id;
@@ -526,10 +677,14 @@ function renderQueryOutput(analysis) {
       container.appendChild(card);
     }
   } else if (result.kind === "metrics") {
-    metaBadge.textContent = `${result.metric_name} · ${result.series.length} series (${analysis.eval_ms.toFixed(2)} ms)`;
+    metaBadge.textContent = t("metricsMeta")(result.metric_name, result.series.length, evalMs, totalMs);
     metaBadge.className = "badge badge-ok";
 
-    const maxVal = Math.max(...result.series.map((s) => s.value), 1);
+    const numericVals = result.series
+      .map((s) => s.value)
+      .filter((v) => typeof v === "number" && Number.isFinite(v));
+    const maxVal = numericVals.length > 0 ? Math.max(...numericVals, 1) : 1;
+
     const barBox = el("div", { className: "cp-bars" });
     for (const s of result.series) {
       const labelEntries = Object.entries(s.labels || {});
@@ -537,34 +692,46 @@ function renderQueryOutput(analysis) {
         labelEntries.length === 0
           ? "all spans"
           : labelEntries.map(([k, v]) => `${k}=${v}`).join(", ");
-      const pct = Math.max(4, Math.min(100, (s.value / maxVal) * 100));
+      const hasVal = typeof s.value === "number" && Number.isFinite(s.value);
+      const pct = hasVal ? Math.max(4, Math.min(100, (s.value / maxVal) * 100)) : 0;
       const fill = el("div", { className: "bar-fill bar-fill-accent" });
       fill.style.width = `${pct}%`;
+      const sampleText =
+        typeof s.matched_span_count === "number" && s.matched_span_count !== s.sample_count
+          ? `n=${s.sample_count}/${s.matched_span_count}`
+          : `n=${s.sample_count}`;
       barBox.appendChild(
         el("div", { className: "cp-row" }, [
           el("span", { className: "mono", textContent: labelText }),
           el("div", { className: "bar-track" }, [fill]),
-          el("span", { className: "mono", textContent: `${s.formatted_value} (n=${s.sample_count})` }),
+          el("span", {
+            className: "mono",
+            textContent: `${hasVal ? s.formatted_value : t("noNumericSamples")} (${sampleText})`,
+          }),
         ]),
       );
     }
     container.appendChild(barBox);
 
-    const headers = ["Series Labels", "Value", "Samples"];
+    const headers = ["Series Labels", "Value", "Numeric Samples", "Matched Spans"];
     const rowsData = result.series.map((s) => {
       const lbls = Object.entries(s.labels || {})
         .map(([k, v]) => `${k}="${v}"`)
         .join(", ");
       return [
         el("span", { className: "mono", textContent: lbls || "{}" }),
-        el("span", { className: "mono", textContent: s.formatted_value }),
+        el("span", {
+          className: "mono",
+          textContent: s.value === null ? t("noNumericSamples") : s.formatted_value,
+        }),
         String(s.sample_count),
+        String(typeof s.matched_span_count === "number" ? s.matched_span_count : s.sample_count),
       ];
     });
     container.appendChild(
       makeResponsiveTable(
         "caption-metrics-series",
-        `TraceQL Metrics: ${result.metric_name}`,
+        `Snapshot TraceQL Metrics: ${result.metric_name}`,
         headers,
         rowsData,
       ),
@@ -574,14 +741,16 @@ function renderQueryOutput(analysis) {
     for (let i = 0; i < histSeries.length; i += 1) {
       const s = histSeries[i];
       const bRows = s.buckets.map((b) => [b.le, String(b.count)]);
-      container.appendChild(el("div", { className: "subpanel" }, [
-        makeResponsiveTable(
-          `caption-hist-${i}`,
-          `Cumulative Histogram Buckets (${s.formatted_value})`,
-          ["Upper Bound (le)", "Cumulative Count"],
-          bRows,
-        ),
-      ]));
+      container.appendChild(
+        el("div", { className: "subpanel" }, [
+          makeResponsiveTable(
+            `caption-hist-${i}`,
+            `Cumulative Histogram Buckets (${s.formatted_value})`,
+            ["Upper Bound (le)", "Cumulative Count"],
+            bRows,
+          ),
+        ]),
+      );
     }
   }
 }
@@ -628,6 +797,12 @@ function renderSpanInspector(span) {
   }
   body.appendChild(metaDl);
 
+  const formatAttr = (v) => {
+    if (v === null || v === undefined) return "nil";
+    if (typeof v === "object") return JSON.stringify(v);
+    return String(v);
+  };
+
   const renderAttrSection = (title, obj) => {
     const entries = Object.entries(obj || {});
     if (entries.length === 0) return;
@@ -635,7 +810,7 @@ function renderSpanInspector(span) {
     const dl = el("dl", { className: "kv-list" });
     for (const [k, v] of entries) {
       dl.appendChild(el("dt", { textContent: k }));
-      dl.appendChild(el("dd", { textContent: v === null ? "nil" : String(v) }));
+      dl.appendChild(el("dd", { textContent: formatAttr(v) }));
     }
     body.appendChild(dl);
   };
@@ -647,7 +822,7 @@ function renderSpanInspector(span) {
     body.appendChild(el("strong", { textContent: `Events (${span.events.length})` }));
     for (const ev of span.events) {
       const attrs = Object.entries(ev.attributes || {})
-        .map(([k, v]) => `${k}=${v}`)
+        .map(([k, v]) => `${k}=${formatAttr(v)}`)
         .join(", ");
       body.appendChild(
         el("p", {
@@ -662,7 +837,7 @@ function renderSpanInspector(span) {
     body.appendChild(el("strong", { textContent: `Links (${span.links.length})` }));
     for (const lk of span.links) {
       const attrs = Object.entries(lk.attributes || {})
-        .map(([k, v]) => `${k}=${v}`)
+        .map(([k, v]) => `${k}=${formatAttr(v)}`)
         .join(", ");
       body.appendChild(
         el("p", {
@@ -674,17 +849,48 @@ function renderSpanInspector(span) {
   }
 }
 
+function getWaterfallOnDemand(traceId) {
+  if (!traceId) return null;
+  const matchedIds = state.matchedIdsByTrace[traceId] || [];
+  const cacheKey = `${traceId}|${matchedIds.join(",")}`;
+  if (state.waterfallCache[cacheKey]) {
+    return state.waterfallCache[cacheKey];
+  }
+  const resp = JSON.parse(
+    engine.trace_waterfall_json(state.otlpText, traceId, JSON.stringify(matchedIds)),
+  );
+  if (!resp.ok || !resp.waterfall) return null;
+  state.waterfallCache[cacheKey] = resp.waterfall;
+  return resp.waterfall;
+}
+
 function renderWaterfallForTrace(traceId) {
-  const wf = state.lastMatchedWaterfalls[traceId] || state.storeWaterfalls[traceId];
+  const wf = getWaterfallOnDemand(traceId);
   const cpBox = document.getElementById("cp-breakdown");
+  const qualityBox = document.getElementById("cp-quality-notes");
   const timeline = document.getElementById("waterfall-timeline");
   clearNode(cpBox);
+  clearNode(qualityBox);
   clearNode(timeline);
 
   if (!wf) {
+    qualityBox.hidden = true;
     cpBox.appendChild(el("div", { className: "empty-state", textContent: "Trace not found." }));
     renderSpanInspector(null);
     return;
+  }
+
+  const notes = [...(wf.critical_path.data_quality_notes || [])];
+  if (wf.critical_path.unattributed_duration_ns > 0) {
+    notes.push(t("unattributedNote")(wf.critical_path.unattributed_duration_formatted));
+  }
+  if (notes.length > 0) {
+    for (const note of notes) {
+      qualityBox.appendChild(el("div", { textContent: note }));
+    }
+    qualityBox.hidden = false;
+  } else {
+    qualityBox.hidden = true;
   }
 
   for (const svc of wf.critical_path.service_breakdown) {
@@ -856,7 +1062,7 @@ function renderRedosResults(rows) {
   svg.setAttribute("role", "img");
   svg.setAttribute("class", "redos-svg");
   const titleEl = document.createElementNS(svgNS, "title");
-  titleEl.textContent = "Linear execution time of MoonTraceQL Thompson NFA across pathological regex sizes";
+  titleEl.textContent = "Bounded Thompson NFA execution time across Cox regex sizes";
   svg.appendChild(titleEl);
 
   const axis = document.createElementNS(svgNS, "path");
@@ -949,9 +1155,9 @@ function runRedosSweep() {
   renderRedosResults(rows);
 }
 
-function loadStoreFromText(text) {
+function loadStoreFromText(text, strict = state.strictOtlp) {
   const errBanner = document.getElementById("error-banner");
-  const inspected = JSON.parse(engine.inspect_store_json(text));
+  const inspected = JSON.parse(engine.inspect_store_with_mode_json(text, strict));
   if (!inspected.ok) {
     errBanner.textContent = inspected.error;
     errBanner.hidden = false;
@@ -959,8 +1165,10 @@ function loadStoreFromText(text) {
   }
   errBanner.hidden = true;
   state.otlpText = text;
-  state.storeWaterfalls = inspected.waterfalls || {};
-  updateStoreKPIs(inspected.stats, inspected.parse_ms);
+  state.strictOtlp = strict;
+  state.waterfallCache = {};
+  state.matchedIdsByTrace = {};
+  updateStoreKPIs(inspected.stats, inspected.parse_ms, inspected.parse_ms);
   populateTraceSelectors(inspected.stats.traces);
   return true;
 }
@@ -968,30 +1176,44 @@ function loadStoreFromText(text) {
 function runCurrentQuery() {
   const query = document.getElementById("query-input").value.trim();
   const errBanner = document.getElementById("error-banner");
+  setStale(false);
   if (!query) {
-    errBanner.textContent = "Query expression cannot be empty.";
+    errBanner.textContent = t("emptyQueryErr");
     errBanner.hidden = false;
+    clearExecutionOutputsOnError("syntax", []);
     return;
   }
-  const analysis = JSON.parse(engine.analyze_query_json(state.otlpText, query));
+  const analysis = JSON.parse(
+    engine.analyze_query_with_mode_json(state.otlpText, query, state.strictOtlp),
+  );
   if (!analysis.ok) {
     errBanner.textContent = analysis.error;
     errBanner.hidden = false;
-    renderDiagnostics(analysis.diagnostics || []);
-    announce("Query parse or evaluation error.");
+    clearExecutionOutputsOnError(analysis.stage || "syntax", analysis.diagnostics || []);
+    announce(t("outputNotRun"));
     return;
   }
   errBanner.hidden = true;
-  updateStoreKPIs(analysis.store_stats, analysis.eval_ms);
+  state.lastExecutedQuery = query;
+  state.lastAnalysis = analysis;
+  updateStoreKPIs(analysis.store_stats, analysis.eval_ms, analysis.total_ms);
   renderDiagnostics(analysis.diagnostics || []);
+  renderFindingBanner(analysis);
   renderQueryOutput(analysis);
 
-  state.lastMatchedWaterfalls = {};
-  for (const wf of analysis.waterfalls || []) {
-    state.lastMatchedWaterfalls[wf.trace_id] = wf;
+  state.matchedIdsByTrace = {};
+  state.waterfallCache = {};
+  if (analysis.result && analysis.result.kind === "traces") {
+    for (const tr of analysis.result.traces) {
+      state.matchedIdsByTrace[tr.trace_id] = tr.matched_span_ids || [];
+    }
   }
-  if (analysis.waterfalls && analysis.waterfalls.length > 0) {
-    state.selectedTraceId = analysis.waterfalls[0].trace_id;
+  for (const wf of analysis.waterfalls || []) {
+    const ids = state.matchedIdsByTrace[wf.trace_id] || [];
+    state.waterfallCache[`${wf.trace_id}|${ids.join(",")}`] = wf;
+  }
+  if (analysis.result && analysis.result.kind === "traces" && analysis.result.traces.length > 0) {
+    state.selectedTraceId = analysis.result.traces[0].trace_id;
     const wfSel = document.getElementById("waterfall-trace-select");
     if ([...wfSel.options].some((o) => o.value === state.selectedTraceId)) {
       wfSel.value = state.selectedTraceId;
@@ -1012,7 +1234,9 @@ function activateTab(tabId) {
       panel.hidden = !selected;
     }
   }
-  if (tabId === "tab-diff") {
+  if (tabId === "tab-waterfall") {
+    renderWaterfallForTrace(state.selectedTraceId);
+  } else if (tabId === "tab-diff") {
     runDiff();
   } else if (tabId === "tab-data" && state.redosRows.length === 0) {
     runRedosSweep();
@@ -1044,7 +1268,7 @@ function init() {
 
   const sample = engine.sample_dataset();
   document.getElementById("otlp-textarea").value = sample;
-  loadStoreFromText(sample);
+  loadStoreFromText(sample, false);
 
   const initialPreset = PRESETS.find((p) => p.id === state.activePreset) || PRESETS[0];
   document.getElementById("query-input").value = initialPreset.query;
@@ -1052,7 +1276,6 @@ function init() {
   applyLanguage();
   applyTheme("auto");
   runCurrentQuery();
-  runDiff();
 
   document.getElementById("btn-run").addEventListener("click", runCurrentQuery);
   document.getElementById("btn-format").addEventListener("click", () => {
@@ -1062,14 +1285,20 @@ function init() {
     if (!res.ok) {
       errBanner.textContent = res.error;
       errBanner.hidden = false;
+      clearExecutionOutputsOnError("syntax", []);
       return;
     }
     errBanner.hidden = true;
     input.value = res.formatted;
+    setStale(input.value.trim() !== state.lastExecutedQuery);
     announce("Formatted TraceQL query.");
   });
 
-  document.getElementById("query-input").addEventListener("keydown", (ev) => {
+  const queryInput = document.getElementById("query-input");
+  queryInput.addEventListener("input", () => {
+    setStale(queryInput.value.trim() !== state.lastExecutedQuery);
+  });
+  queryInput.addEventListener("keydown", (ev) => {
     if ((ev.ctrlKey || ev.metaKey) && ev.key === "Enter") {
       ev.preventDefault();
       runCurrentQuery();
@@ -1110,7 +1339,8 @@ function init() {
 
   document.getElementById("btn-apply-data").addEventListener("click", () => {
     const raw = document.getElementById("otlp-textarea").value;
-    if (loadStoreFromText(raw)) {
+    const strict = document.getElementById("strict-otlp-toggle").checked;
+    if (loadStoreFromText(raw, strict)) {
       runCurrentQuery();
       runDiff();
       announce("Custom OTLP store indexed.");
@@ -1120,7 +1350,8 @@ function init() {
   document.getElementById("btn-reset-data").addEventListener("click", () => {
     const fresh = engine.sample_dataset();
     document.getElementById("otlp-textarea").value = fresh;
-    loadStoreFromText(fresh);
+    document.getElementById("strict-otlp-toggle").checked = false;
+    loadStoreFromText(fresh, false);
     runCurrentQuery();
     runDiff();
   });
@@ -1130,7 +1361,8 @@ function init() {
     if (!file) return;
     const text = await file.text();
     document.getElementById("otlp-textarea").value = text;
-    if (loadStoreFromText(text)) {
+    const strict = document.getElementById("strict-otlp-toggle").checked;
+    if (loadStoreFromText(text, strict)) {
       runCurrentQuery();
       runDiff();
       announce(`Loaded ${file.name}.`);
@@ -1149,7 +1381,13 @@ function init() {
   document.getElementById("lang-toggle").addEventListener("click", () => {
     state.lang = state.lang === "en" ? "zh" : "en";
     applyLanguage();
-    runCurrentQuery();
+    if (state.lastAnalysis) {
+      renderDiagnostics(state.lastAnalysis.diagnostics || []);
+      renderFindingBanner(state.lastAnalysis);
+      renderQueryOutput(state.lastAnalysis);
+    } else if (!document.getElementById("error-banner").hidden) {
+      clearExecutionOutputsOnError("syntax", []);
+    }
   });
 
   document.getElementById("theme-toggle").addEventListener("click", () => {

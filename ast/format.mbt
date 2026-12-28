@@ -6,6 +6,8 @@ pub fn format_intrinsic(intr : Intrinsic) -> String {
     Status => "status"
     StatusMessage => "statusMessage"
     Kind => "kind"
+    SpanId => "span:id"
+    TraceId => "trace:id"
     RootName => "rootName"
     RootServiceName => "rootServiceName"
     TraceDuration => "traceDuration"
@@ -127,6 +129,11 @@ pub fn format_structural_op(op : StructuralOp) -> String {
     NotAncestor => "!<<"
     NotParent => "!<"
     NotSibling => "!~"
+    UnionDescendant => "&>>"
+    UnionChild => "&>"
+    UnionAncestor => "&<<"
+    UnionParent => "&<"
+    UnionSibling => "&~"
     Union => "&&"
     Or => "||"
   }
@@ -152,16 +159,38 @@ fn escape_string_lit(s : String) -> String {
 }
 
 ///|
-/// Formats an `AttrValue` as a TraceQL literal.
+/// Formats a duration in nanoseconds losslessly as an exact TraceQL duration literal.
+pub fn format_duration_exact(ns : Int64) -> String {
+  if ns == 0L {
+    "0s"
+  } else if ns % 3_600_000_000_000L == 0L {
+    "\{ns / 3_600_000_000_000L}h"
+  } else if ns % 60_000_000_000L == 0L {
+    "\{ns / 60_000_000_000L}m"
+  } else if ns % 1_000_000_000L == 0L {
+    "\{ns / 1_000_000_000L}s"
+  } else if ns % 1_000_000L == 0L {
+    "\{ns / 1_000_000L}ms"
+  } else if ns % 1_000L == 0L {
+    "\{ns / 1_000L}us"
+  } else {
+    "\{ns}ns"
+  }
+}
+
+///|
+/// Formats an `AttrValue` as a TraceQL literal without losing precision.
 pub fn format_literal(val : @model.AttrValue) -> String {
   match val {
     Str(s) => escape_string_lit(s)
     Int(i) => i.to_string()
     Float(f) => f.to_string()
     Bool(b) => if b { "true" } else { "false" }
-    Duration(ns) => @model.format_duration_ns(ns)
+    Duration(ns) => format_duration_exact(ns)
     Status(st) => st.to_string()
     Kind(k) => k.to_string()
+    Array(_) | KvList(_) | Bytes(_) =>
+      escape_string_lit(val.to_display_string())
     Nil => "nil"
   }
 }
@@ -188,17 +217,28 @@ fn format_field_prec(expr : FieldExpr, parent_prec : Int32) -> String {
       let body = format_field_prec(inner, 7)
       "!\{body}"
     }
-    Unary(Neg, inner) => {
-      let body = format_field_prec(inner, 7)
-      "-\{body}"
-    }
+    Unary(Neg, inner) =>
+      match inner {
+        Unary(Neg, _) => "-(\{format_field_prec(inner, 0)})"
+        Literal(Int(i)) if i < 0L => "-(\{i})"
+        Literal(Float(f)) if f < 0.0 => "-(\{f})"
+        Literal(Duration(ns)) if ns < 0L => "-(\{format_duration_exact(ns)})"
+        _ => {
+          let body = format_field_prec(inner, 7)
+          "-\{body}"
+        }
+      }
     Binary(op, lhs, rhs) => {
       let prec = field_op_prec(op)
-      let left_s = format_field_prec(lhs, prec)
+      let left_prec = match op {
+        Pow => prec + 1
+        _ => prec
+      }
       let right_prec = match op {
         Pow => prec
         _ => prec + 1
       }
+      let left_s = format_field_prec(lhs, left_prec)
       let right_s = format_field_prec(rhs, right_prec)
       let combined = "\{left_s} \{format_binary_op(op)} \{right_s}"
       if prec < parent_prec {
@@ -291,8 +331,16 @@ pub fn format_stage(stage : PipelineStage) -> String {
         MinOverTime => "min_over_time(\{format_attr_ref(attr.unwrap())})"
         MaxOverTime => "max_over_time(\{format_attr_ref(attr.unwrap())})"
         SumOverTime => "sum_over_time(\{format_attr_ref(attr.unwrap())})"
-        QuantileOverTime(q) =>
-          "quantile_over_time(\{format_attr_ref(attr.unwrap())}, \{q})"
+        QuantileOverTime(qs) => {
+          let qbuf = StringBuilder()
+          for i = 0; i < qs.length(); i = i + 1 {
+            if i > 0 {
+              qbuf.write_string(", ")
+            }
+            qbuf.write_string(qs[i].to_string())
+          }
+          "quantile_over_time(\{format_attr_ref(attr.unwrap())}, \{qbuf.to_string()})"
+        }
         HistogramOverTime =>
           "histogram_over_time(\{format_attr_ref(attr.unwrap())})"
       }

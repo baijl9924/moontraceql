@@ -4,6 +4,7 @@
 pub(all) suberror QueryError {
   OtlpError(@model.OtlpParseError)
   ParseFailure(@parser.ParseError)
+  ValidationFailure(Array[@linter.Diagnostic])
   EvalFailure(@engine.EvalError)
 }
 
@@ -12,6 +13,15 @@ pub impl Show for QueryError with fn output(self, logger) {
   match self {
     OtlpError(e) => Show::output(e, logger)
     ParseFailure(e) => Show::output(e, logger)
+    ValidationFailure(diags) => {
+      logger.write_string("Static validation error(s):")
+      for i = 0; i < diags.length(); i = i + 1 {
+        if diags[i].severity == Error {
+          logger.write_string("\n  ")
+          Show::output(diags[i], logger)
+        }
+      }
+    }
     EvalFailure(e) => Show::output(e, logger)
   }
 }
@@ -40,29 +50,50 @@ pub fn lint_query(
 /// Parses an OpenTelemetry OTLP/JSON `ExportTraceServiceRequest` payload into an indexed `TraceStore`.
 pub fn parse_otlp_json(
   json_text : String,
+  strict~ : Bool = false,
 ) -> @model.TraceStore raise @model.OtlpParseError {
-  @model.parse_otlp_json(json_text)
+  @model.parse_otlp_json(json_text, strict~)
 }
 
 ///|
 /// Parses newline-delimited OpenTelemetry OTLP JSON (Collector file exporter format).
 pub fn parse_otlp_ndjson(
   ndjson_text : String,
+  strict~ : Bool = false,
 ) -> @model.TraceStore raise @model.OtlpParseError {
-  @model.parse_otlp_ndjson(ndjson_text)
+  @model.parse_otlp_ndjson(ndjson_text, strict~)
 }
 
 ///|
 /// Auto-detects and parses OTLP JSON, OTLP batch arrays, or OTLP NDJSON.
 pub fn parse_otlp_auto(
   payload : String,
+  strict~ : Bool = false,
 ) -> @model.TraceStore raise @model.OtlpParseError {
-  @model.parse_otlp_auto(payload)
+  @model.parse_otlp_auto(payload, strict~)
 }
 
 ///|
-/// Compiles and executes a TraceQL v2 query string against an existing `TraceStore`.
+/// Compiles, validates (rejecting Error-severity static diagnostics), and executes
+/// a TraceQL v2 query string against an existing `TraceStore`.
 pub fn execute(
+  store : @model.TraceStore,
+  query_source : String,
+) -> @engine.EvalOutput raise QueryError {
+  let query = @parser.parse(query_source) catch { e => raise ParseFailure(e) }
+  let diags = @linter.lint(query)
+  if @linter.has_errors(diags) {
+    raise ValidationFailure(diags)
+  }
+  @engine.eval(store, query) catch {
+    e => raise EvalFailure(e)
+  }
+}
+
+///|
+/// Low-level execution entry point that skips static linter validation (engine
+/// runtime invariants such as post-metrics and quantile bounds still apply).
+pub fn execute_unchecked(
   store : @model.TraceStore,
   query_source : String,
 ) -> @engine.EvalOutput raise QueryError {
@@ -77,8 +108,9 @@ pub fn execute(
 pub fn query_otlp(
   otlp_json : String,
   query_source : String,
+  strict~ : Bool = false,
 ) -> @engine.EvalOutput raise QueryError {
-  let store = @model.parse_otlp_json(otlp_json) catch {
+  let store = @model.parse_otlp_json(otlp_json, strict~) catch {
     e => raise OtlpError(e)
   }
   execute(store, query_source)
@@ -144,6 +176,14 @@ pub fn render_critical_path(report : @engine.CriticalPathReport) -> String {
       "    - \{svc.service_name}: \{@model.format_duration_ns(svc.self_time_ns)} (\{svc.pct_of_trace}%) [\{bar}]\n",
     )
   }
+  if report.unattributed_duration_ns > 0L {
+    buf.write_string(
+      "    - (unattributed outside selected root): \{@model.format_duration_ns(report.unattributed_duration_ns)}\n",
+    )
+  }
+  for i = 0; i < report.data_quality_notes.length(); i = i + 1 {
+    buf.write_string("  Note: \{report.data_quality_notes[i]}\n")
+  }
   buf.to_string()
 }
 
@@ -180,7 +220,7 @@ pub fn render_eval_output(output : @engine.EvalOutput) -> String {
     }
     MetricResults(m) => {
       buf.write_string(
-        "Metric: \{m.metric_name} (series=\{m.series.length()}, window=\{((m.window_secs * 100.0).round() / 100.0)}s):\n",
+        "Metric (snapshot): \{m.metric_name} (series=\{m.series.length()}, window=\{((m.window_secs * 100.0).round() / 100.0)}s):\n",
       )
       for i = 0; i < m.series.length(); i = i + 1 {
         let s = m.series[i]
@@ -194,8 +234,13 @@ pub fn render_eval_output(output : @engine.EvalOutput) -> String {
           lbl.write_string("\{k}=\"\{v}\"")
         }
         lbl.write_char('}')
+        let sample_note = if s.sample_count == s.matched_span_count {
+          "samples=\{s.sample_count}"
+        } else {
+          "samples=\{s.sample_count}/\{s.matched_span_count} matched"
+        }
         buf.write_string(
-          "  \{lbl.to_string()} => \{s.formatted_value} (samples=\{s.sample_count})\n",
+          "  \{lbl.to_string()} => \{s.formatted_value} (\{sample_note})\n",
         )
         if s.buckets.length() > 0 {
           for b = 0; b < s.buckets.length(); b = b + 1 {

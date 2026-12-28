@@ -24,21 +24,23 @@ pub fn eval_output_to_json(@engine.EvalOutput) -> @json.Json
 
 pub fn execute(@model.TraceStore, String) -> @engine.EvalOutput raise QueryError
 
+pub fn execute_unchecked(@model.TraceStore, String) -> @engine.EvalOutput raise QueryError
+
 pub fn extended_otlp_ndjson_dataset() -> String
 
 pub fn format_query(String) -> String raise @parser.ParseError
 
 pub fn lint_query(String) -> Array[@linter.Diagnostic] raise @parser.ParseError
 
-pub fn parse_otlp_auto(String) -> @model.TraceStore raise @model.OtlpParseError
+pub fn parse_otlp_auto(String, strict? : Bool) -> @model.TraceStore raise @model.OtlpParseError
 
-pub fn parse_otlp_json(String) -> @model.TraceStore raise @model.OtlpParseError
+pub fn parse_otlp_json(String, strict? : Bool) -> @model.TraceStore raise @model.OtlpParseError
 
-pub fn parse_otlp_ndjson(String) -> @model.TraceStore raise @model.OtlpParseError
+pub fn parse_otlp_ndjson(String, strict? : Bool) -> @model.TraceStore raise @model.OtlpParseError
 
 pub fn parse_query(String) -> @ast.Query raise @parser.ParseError
 
-pub fn query_otlp(String, String) -> @engine.EvalOutput raise QueryError
+pub fn query_otlp(String, String, strict? : Bool) -> @engine.EvalOutput raise QueryError
 
 pub fn render_critical_path(@engine.CriticalPathReport) -> String
 
@@ -63,6 +65,7 @@ pub fn trace_waterfall_to_json(@model.Trace, matched_span_ids? : Array[String]) 
 pub(all) suberror QueryError {
   OtlpError(@model.OtlpParseError)
   ParseFailure(@parser.ParseError)
+  ValidationFailure(Array[@linter.Diagnostic])
   EvalFailure(@engine.EvalError)
 }
 pub impl Show for QueryError

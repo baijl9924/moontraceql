@@ -9,15 +9,43 @@ fn json_obj(entries : Array[(String, Json)]) -> Json {
 }
 
 ///|
+/// Serializes `Int64` losslessly for JSON/JavaScript consumers: values within
+/// IEEE-754 safe integer bounds (`[-2^53+1, 2^53-1]`) serialize as JSON numbers;
+/// values outside safe range serialize as exact decimal strings.
+fn int64_to_json(i : Int64) -> Json {
+  if i >= -9007199254740991L && i <= 9007199254740991L {
+    Json::number(i.to_double())
+  } else {
+    Json::string(i.to_string())
+  }
+}
+
+///|
 fn attr_value_to_json(v : @model.AttrValue) -> Json {
   match v {
     Str(s) => Json::string(s)
-    Int(i) => Json::number(i.to_double())
+    Int(i) => int64_to_json(i)
     Float(f) => Json::number(f)
     Bool(b) => Json::boolean(b)
     Duration(ns) => Json::string(@model.format_duration_ns(ns))
     Status(st) => Json::string(st.to_string())
     Kind(k) => Json::string(k.to_string())
+    Array(items) => {
+      let arr : Array[Json] = []
+      for i = 0; i < items.length(); i = i + 1 {
+        arr.push(attr_value_to_json(items[i]))
+      }
+      Json::array(arr)
+    }
+    KvList(entries) => {
+      let obj : Map[String, Json] = Map([])
+      for i = 0; i < entries.length(); i = i + 1 {
+        let (k, ev) = entries[i]
+        obj[k] = attr_value_to_json(ev)
+      }
+      Json::object(obj)
+    }
+    Bytes(b64) => Json::string(b64)
     Nil => Json::null()
   }
 }
@@ -110,13 +138,31 @@ pub fn critical_path_to_json(report : @engine.CriticalPathReport) -> Json {
   for i = 0; i < report.critical_span_ids.length(); i = i + 1 {
     crit_ids.push(Json::string(report.critical_span_ids[i]))
   }
+  let notes_json : Array[Json] = []
+  for i = 0; i < report.data_quality_notes.length(); i = i + 1 {
+    notes_json.push(Json::string(report.data_quality_notes[i]))
+  }
   json_obj([
     ("trace_id", Json::string(report.trace_id)),
-    ("total_duration_ns", Json::number(report.total_duration_ns.to_double())),
+    ("total_duration_ns", int64_to_json(report.total_duration_ns)),
     (
       "total_duration_formatted",
       Json::string(@model.format_duration_ns(report.total_duration_ns)),
     ),
+    (
+      "selected_root_duration_ns",
+      int64_to_json(report.selected_root_duration_ns),
+    ),
+    ("attributed_duration_ns", int64_to_json(report.attributed_duration_ns)),
+    ("unattributed_duration_ns", int64_to_json(report.unattributed_duration_ns)),
+    (
+      "unattributed_duration_formatted",
+      Json::string(@model.format_duration_ns(report.unattributed_duration_ns)),
+    ),
+    ("root_count", Json::number(report.root_count.to_double())),
+    ("orphan_count", Json::number(report.orphan_count.to_double())),
+    ("clock_skew_count", Json::number(report.clock_skew_count.to_double())),
+    ("data_quality_notes", Json::array(notes_json)),
     ("critical_span_ids", Json::array(crit_ids)),
     ("segments", Json::array(segments)),
     ("service_breakdown", Json::array(breakdown)),
@@ -316,15 +362,26 @@ pub fn eval_output_to_json(output : @engine.EvalOutput) -> Json {
         series_items.push(
           json_obj([
             ("labels", Json::object(lbls)),
-            ("value", Json::number(s.value)),
+            (
+              "value",
+              match s.value {
+                Some(v) => Json::number(v)
+                None => Json::null()
+              },
+            ),
             ("formatted_value", Json::string(s.formatted_value)),
             ("sample_count", Json::number(s.sample_count.to_double())),
+            (
+              "matched_span_count",
+              Json::number(s.matched_span_count.to_double()),
+            ),
             ("buckets", Json::array(bkts)),
           ]),
         )
       }
       json_obj([
         ("kind", Json::string("metrics")),
+        ("mode", Json::string("snapshot")),
         ("metric_name", Json::string(m.metric_name)),
         ("is_duration", Json::boolean(m.is_duration)),
         ("window_secs", Json::number(m.window_secs)),

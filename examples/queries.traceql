@@ -1,23 +1,26 @@
-// Sample TraceQL v2 queries runnable with:
+// Sample TraceQL v2 queries (Tempo 2.9.x semantics) runnable with:
 //   moon run cmd/main -- query '<query>'
 
-// 1. Structural descendant: API Gateway calling failing PostgreSQL span
-{ resource.service.name = "api-gateway" } >> { span.db.system = "postgresql" && status = error } | select(resource.service.name, name, duration, status)
+// 1. Structural descendant (returns RHS db-01 only, so count() = 1 holds)
+{ resource.service.name = "api-gateway" } >> { span.db.system = "postgresql" && span:status = error } | count() = 1 | select(resource.service.name, name, span:duration, span:status)
 
-// 2. AI Agent GenAI observability: High-token agent invoking failing sql_* MCP tool
-{ resource.service.name = "agent-orchestrator" && span.gen_ai.usage.output_tokens > 800 } >> { span.gen_ai.tool.name =~ "^sql_.*" && status = error } | select(resource.service.name, span.gen_ai.tool.name, statusMessage)
+// 2. Bilateral union descendant (returns both participating gateway + db spans)
+{ resource.service.name = "api-gateway" } &>> { span.db.system = "postgresql" && span:status = error } | select(resource.service.name, name, span:duration)
 
-// 3. Negated structural check: Gateway requests with NO error descendants
-{ resource.service.name = "api-gateway" } !>> { status = error } | select(resource.service.name, span.http.status_code, duration)
+// 3. AI Agent GenAI observability: high-token agent invoking failing sql_* MCP tool (full-string regex)
+{ resource.service.name = "agent-orchestrator" && span.gen_ai.usage.output_tokens > 800 } >> { span.gen_ai.tool.name =~ "sql_.*" && span:status = error } | select(resource.service.name, span.gen_ai.tool.name, statusMessage)
 
-// 4. Parent-scoped + Span Event correlation
+// 4. Negated structural check: gateway spans (RHS) with NO error descendants (LHS)
+{ span:status = error } !<< { resource.service.name = "api-gateway" } | select(resource.service.name, span.http.status_code, span:duration)
+
+// 5. Parent-scoped + Span Event correlation
 { event:name = "exception" && parent.resource.service.name = "api-gateway" } | select(resource.service.name, event.exception.type, span.retries)
 
-// 5. TraceQL Metrics: P95 latency per service
-{} | quantile_over_time(duration, 0.95) by (resource.service.name)
+// 6. Snapshot TraceQL Metrics: P50 and P95 latency per service
+{} | quantile_over_time(span:duration, 0.5, 0.95) by (resource.service.name)
 
-// 6. TraceQL Metrics: Error count per service
-{ status = error } | count_over_time() by (resource.service.name)
+// 7. Snapshot TraceQL Metrics: error count per service
+{ span:status = error } | count_over_time() by (resource.service.name)
 
-// 7. TraceQL Metrics: Payment service latency histogram
-{ resource.service.name = "payment-svc" } | histogram_over_time(duration)
+// 8. Snapshot TraceQL Metrics: payment service latency histogram
+{ resource.service.name = "payment-svc" } | histogram_over_time(span:duration)

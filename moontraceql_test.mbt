@@ -8,7 +8,7 @@ test "end-to-end sample OTLP dataset: microservices structural error query" {
     TraceResults(traces) => {
       assert_eq(traces.length(), 1)
       assert_eq(traces[0].trace_id, "tr-checkout-502")
-      assert_eq(traces[0].matched_span_ids, ["gw-01", "db-01"])
+      assert_eq(traces[0].matched_span_ids, ["db-01"])
     }
     _ => fail("Expected TraceResults")
   }
@@ -24,7 +24,7 @@ test "end-to-end sample OTLP dataset: AI agent GenAI MCP tool guardrail query" {
     TraceResults(traces) => {
       assert_eq(traces.length(), 1)
       assert_eq(traces[0].trace_id, "tr-agent-guardrail")
-      assert_eq(traces[0].matched_span_ids, ["ag-root", "ag-tool-1"])
+      assert_eq(traces[0].matched_span_ids, ["ag-tool-1"])
       let rendered = @moontraceql.render_eval_output(res)
       assert_true(rendered.contains("sql_readonly_query"))
       assert_true(rendered.contains("permission denied on table payroll"))

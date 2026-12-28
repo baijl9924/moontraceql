@@ -524,14 +524,56 @@ pub fn tokenize(input : String) -> Array[Token] raise LexError {
       }
       Some('&') => {
         ignore(lex.advance())
-        if lex.peek() == Some('&') {
-          ignore(lex.advance())
-          tokens.push({
-            kind: And,
-            span: SourceSpan::new(start, lex.pos, line, col),
-          })
-        } else {
-          raise UnexpectedChar('&', SourceSpan::new(start, lex.pos, line, col))
+        match lex.peek() {
+          Some('&') => {
+            ignore(lex.advance())
+            tokens.push({
+              kind: And,
+              span: SourceSpan::new(start, lex.pos, line, col),
+            })
+          }
+          Some('>') => {
+            ignore(lex.advance())
+            if lex.peek() == Some('>') {
+              ignore(lex.advance())
+              tokens.push({
+                kind: AmpShiftRight,
+                span: SourceSpan::new(start, lex.pos, line, col),
+              })
+            } else {
+              tokens.push({
+                kind: AmpGt,
+                span: SourceSpan::new(start, lex.pos, line, col),
+              })
+            }
+          }
+          Some('<') => {
+            ignore(lex.advance())
+            if lex.peek() == Some('<') {
+              ignore(lex.advance())
+              tokens.push({
+                kind: AmpShiftLeft,
+                span: SourceSpan::new(start, lex.pos, line, col),
+              })
+            } else {
+              tokens.push({
+                kind: AmpLt,
+                span: SourceSpan::new(start, lex.pos, line, col),
+              })
+            }
+          }
+          Some('~') => {
+            ignore(lex.advance())
+            tokens.push({
+              kind: AmpTilde,
+              span: SourceSpan::new(start, lex.pos, line, col),
+            })
+          }
+          _ =>
+            raise UnexpectedChar(
+              '&',
+              SourceSpan::new(start, lex.pos, line, col),
+            )
         }
       }
       Some('|') => {

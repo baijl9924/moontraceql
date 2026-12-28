@@ -26,6 +26,7 @@ pub fn resolve_intrinsic(@model.Trace, @model.Span, @ast.Intrinsic) -> @model.At
 #derive(Eq, @debug.Debug)
 pub(all) suberror EvalError {
   InvalidRegex(String)
+  InvalidQuery(String)
   RuntimeError(String)
 }
 pub impl Show for EvalError
@@ -35,6 +36,13 @@ pub impl Show for EvalError
 pub(all) struct CriticalPathReport {
   trace_id : String
   total_duration_ns : Int64
+  selected_root_duration_ns : Int64
+  attributed_duration_ns : Int64
+  unattributed_duration_ns : Int64
+  root_count : Int32
+  orphan_count : Int32
+  clock_skew_count : Int32
+  data_quality_notes : Array[String]
   segments : Array[CriticalPathSegment]
   service_breakdown : Array[ServiceCriticalTime]
   critical_span_ids : Array[String]
@@ -78,8 +86,9 @@ pub(all) struct MatchedTrace {
 #derive(Eq, @debug.Debug)
 pub(all) struct MetricSeries {
   labels : Array[(String, String)]
-  value : Double
+  value : Double?
   sample_count : Int32
+  matched_span_count : Int32
   formatted_value : String
   buckets : Array[HistogramBucket]
 }

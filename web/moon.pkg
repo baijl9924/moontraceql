@@ -1,6 +1,8 @@
 import {
   "moonbitlang/core/bench",
+  "moonbitlang/core/json",
   "baijl9924/moontraceql" @tql,
+  "baijl9924/moontraceql/ast",
   "baijl9924/moontraceql/engine",
   "baijl9924/moontraceql/linter",
   "baijl9924/moontraceql/model",

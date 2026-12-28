@@ -50,20 +50,13 @@ jobs:
           moon run cmd/main -- demo
           moon run cmd/main -- diff tr-checkout-200 tr-checkout-502
           moon run cmd/main -- fmt '{resource.service.name="api"}>>{status=error}'
-          moon run cmd/main -- lint '{ .service.name =~ ".*" }'
+          moon run cmd/main -- lint '{ span:status = error }'
           moon run --target js cmd/main -- stats --file examples/collector_export.ndjson --json
+          moon run --target native cmd/cli -- stats --strict --file examples/otel_collector_strict.json --json
           moon run --target native cmd/cli -- diff --file examples/collector_export.ndjson tr-agent-fast tr-agent-n-plus-one
 
-      - name: Build MoonBit JS browser engine and verify ESM exports
+      - name: Build MoonBit JS browser engine and run ESM conformance suite
         run: |
           moon build --deny-warn --target js --release --strip web
           cp _build/js/release/build/web/web.js _build/js/release/build/web/web.mjs
-          node --input-type=module -e '
-            import * as eng from "./_build/js/release/build/web/web.mjs";
-            const ds = eng.sample_dataset();
-            const out = JSON.parse(eng.analyze_query_json(ds, "{ status = error }"));
-            if (!out.ok || out.result.matched_count < 1) process.exit(1);
-            const redos = JSON.parse(eng.run_redos_probe_json(25));
-            if (!redos.ok || !redos.matched_positive || redos.matched_negative) process.exit(1);
-            console.log("Browser ESM engine verified:", Object.keys(eng).length, "exports");
-          '
+          node scripts/verify_conformance.mjs ./_build/js/release/build/web/web.mjs

@@ -152,11 +152,24 @@ test "evaluate basic selector, intrinsics, events, and parent scope" {
 test "evaluate structural operators >>, >, ~, and negated !>>" {
   let store = build_fixture_store()
 
-  // Descendant >> across 2 hops (api-gateway >> postgres)
+  // Descendant >> across 2 hops (api-gateway >> postgres): returns RHS [s4] only
   let q_desc = @parser.parse(
     "{ resource.service.name = \"api-gateway\" } >> { span.db.system = \"postgresql\" }",
   )
   match @engine.eval(store, q_desc) {
+    TraceResults(res) => {
+      assert_eq(res.length(), 1)
+      assert_eq(res[0].trace_id, "trace-checkout-err")
+      assert_eq(res[0].matched_span_ids, ["s4"])
+    }
+    _ => fail("Expected TraceResults")
+  }
+
+  // Bilateral union &>> returns both participating LHS and RHS spans [s1, s4]
+  let q_union_desc = @parser.parse(
+    "{ resource.service.name = \"api-gateway\" } &>> { span.db.system = \"postgresql\" }",
+  )
+  match @engine.eval(store, q_union_desc) {
     TraceResults(res) => {
       assert_eq(res.length(), 1)
       assert_eq(res[0].trace_id, "trace-checkout-err")
@@ -174,26 +187,27 @@ test "evaluate structural operators >>, >, ~, and negated !>>" {
     _ => fail("Expected TraceResults")
   }
 
-  // Sibling ~ (auth-svc ~ payment-svc under api-gateway)
+  // Sibling ~ (auth-svc ~ payment-svc under api-gateway): returns RHS [s3] only
   let q_sib = @parser.parse(
     "{ resource.service.name = \"auth-svc\" } ~ { resource.service.name = \"payment-svc\" && status = error }",
   )
   match @engine.eval(store, q_sib) {
     TraceResults(res) => {
       assert_eq(res.length(), 1)
-      assert_eq(res[0].matched_span_ids, ["s2", "s3"])
+      assert_eq(res[0].matched_span_ids, ["s3"])
     }
     _ => fail("Expected TraceResults")
   }
 
-  // Negated descendant !>> finds healthy gateway traces without any error descendant
+  // Negated ancestor !<< finds healthy gateway spans (RHS) with NO error descendant (LHS)
   let q_neg = @parser.parse(
-    "{ resource.service.name = \"api-gateway\" } !>> { status = error }",
+    "{ status = error } !<< { resource.service.name = \"api-gateway\" }",
   )
   match @engine.eval(store, q_neg) {
     TraceResults(res) => {
       assert_eq(res.length(), 1)
       assert_eq(res[0].trace_id, "trace-checkout-ok")
+      assert_eq(res[0].matched_span_ids, ["b1"])
     }
     _ => fail("Expected TraceResults")
   }
@@ -257,7 +271,7 @@ test "evaluate TraceQL metrics: count_over_time, quantile_over_time, and histogr
 test "evaluate ancestor <<, parent <, negated !>, !<<, !<, !~, and spanset && / ||" {
   let store = build_fixture_store()
 
-  // Ancestor <<: postgres << api-gateway
+  // Ancestor <<: postgres << api-gateway returns RHS [s1]
   match
     @engine.eval(
       store,
@@ -267,12 +281,12 @@ test "evaluate ancestor <<, parent <, negated !>, !<<, !<, !~, and spanset && / 
     ) {
     TraceResults(res) => {
       assert_eq(res.length(), 1)
-      assert_eq(res[0].matched_span_ids, ["s1", "s4"])
+      assert_eq(res[0].matched_span_ids, ["s1"])
     }
     _ => fail("Expected TraceResults")
   }
 
-  // Direct parent <: postgres < payment-svc
+  // Direct parent <: postgres < payment-svc returns RHS [s3]
   match
     @engine.eval(
       store,
@@ -282,37 +296,39 @@ test "evaluate ancestor <<, parent <, negated !>, !<<, !<, !~, and spanset && / 
     ) {
     TraceResults(res) => {
       assert_eq(res.length(), 1)
-      assert_eq(res[0].matched_span_ids, ["s3", "s4"])
+      assert_eq(res[0].matched_span_ids, ["s3"])
     }
     _ => fail("Expected TraceResults")
   }
 
-  // Negated direct child !>: api-gateway spans that do NOT have an error direct child
+  // Negated direct parent !<: api-gateway spans (RHS) with NO error direct child (LHS)
   match
     @engine.eval(
       store,
       @parser.parse(
-        "{ resource.service.name = \"api-gateway\" } !> { status = error }",
+        "{ status = error } !< { resource.service.name = \"api-gateway\" }",
       ),
     ) {
     TraceResults(res) => {
       assert_eq(res.length(), 1)
       assert_eq(res[0].trace_id, "trace-checkout-ok")
+      assert_eq(res[0].matched_span_ids, ["b1"])
     }
     _ => fail("Expected TraceResults")
   }
 
-  // Negated sibling !~: payment-svc spans with NO sibling auth-svc
+  // Negated sibling !~: payment-svc spans (RHS) with NO sibling auth-svc (LHS)
   match
     @engine.eval(
       store,
       @parser.parse(
-        "{ resource.service.name = \"payment-svc\" } !~ { resource.service.name = \"auth-svc\" }",
+        "{ resource.service.name = \"auth-svc\" } !~ { resource.service.name = \"payment-svc\" }",
       ),
     ) {
     TraceResults(res) => {
       assert_eq(res.length(), 1)
       assert_eq(res[0].trace_id, "trace-checkout-ok")
+      assert_eq(res[0].matched_span_ids, ["b2"])
     }
     _ => fail("Expected TraceResults")
   }
@@ -507,7 +523,7 @@ test "evaluate all TraceQL metrics functions: rate, avg, min, max, sum" {
       store,
       @parser.parse("{ span.retries != nil } | sum_over_time(span.retries)"),
     ) {
-    MetricResults(m) => assert_eq(m.series[0].value, 3.0)
+    MetricResults(m) => assert_eq(m.series[0].value, Some(3.0))
     _ => fail("Expected MetricResults")
   }
 }

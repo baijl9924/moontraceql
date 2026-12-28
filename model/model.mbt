@@ -95,6 +95,44 @@ pub fn SpanStatus::from_str(raw : String) -> SpanStatus? {
 }
 
 ///|
+/// Normalizes an OpenTelemetry trace or span identifier to canonical lowercase hex/string.
+pub fn normalize_id(raw : String) -> String {
+  raw.trim().to_owned().to_lower()
+}
+
+///|
+/// Returns true when an identifier is non-empty and consists solely of `'0'` digits.
+pub fn is_all_zero_id(id : String) -> Bool {
+  let chars = id.to_array()
+  if chars.length() == 0 {
+    return false
+  }
+  for i = 0; i < chars.length(); i = i + 1 {
+    if chars[i] != '0' {
+      return false
+    }
+  }
+  true
+}
+
+///|
+/// Returns true when `id` is a valid non-zero lowercase hex identifier of `expected_len` chars.
+pub fn is_valid_hex_id(id : String, expected_len : Int32) -> Bool {
+  let chars = id.to_array()
+  if chars.length() != expected_len || is_all_zero_id(id) {
+    return false
+  }
+  for i = 0; i < chars.length(); i = i + 1 {
+    let c = chars[i]
+    let ok = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')
+    if !ok {
+      return false
+    }
+  }
+  true
+}
+
+///|
 /// Dynamic value type for OpenTelemetry attributes and TraceQL expressions.
 #derive(Eq, Debug)
 pub(all) enum AttrValue {
@@ -106,6 +144,12 @@ pub(all) enum AttrValue {
   Duration(Int64)
   Status(SpanStatus)
   Kind(SpanKind)
+  /// Structured OTLP `arrayValue`.
+  Array(Array[AttrValue])
+  /// Structured OTLP `kvlistValue`.
+  KvList(Array[(String, AttrValue)])
+  /// OTLP `bytesValue` preserved as base64 string.
+  Bytes(String)
   Nil
 }
 
@@ -176,16 +220,7 @@ fn format_two_decimals(value : Double) -> String {
 
 ///|
 pub impl Show for AttrValue with fn output(self, logger) {
-  match self {
-    Str(s) => logger.write_string(s)
-    Int(i) => logger.write_string(i.to_string())
-    Float(f) => logger.write_string(f.to_string())
-    Bool(b) => logger.write_string(if b { "true" } else { "false" })
-    Duration(ns) => logger.write_string(format_duration_ns(ns))
-    Status(st) => Show::output(st, logger)
-    Kind(k) => Show::output(k, logger)
-    Nil => logger.write_string("nil")
-  }
+  logger.write_string(self.to_display_string())
 }
 
 ///|
@@ -210,6 +245,32 @@ pub fn AttrValue::to_display_string(self : AttrValue) -> String {
     Duration(ns) => format_duration_ns(ns)
     Status(st) => st.to_string()
     Kind(k) => k.to_string()
+    Array(items) => {
+      let buf = StringBuilder()
+      buf.write_char('[')
+      for i = 0; i < items.length(); i = i + 1 {
+        if i > 0 {
+          buf.write_string(", ")
+        }
+        buf.write_string(items[i].to_display_string())
+      }
+      buf.write_char(']')
+      buf.to_string()
+    }
+    KvList(entries) => {
+      let buf = StringBuilder()
+      buf.write_char('{')
+      for i = 0; i < entries.length(); i = i + 1 {
+        if i > 0 {
+          buf.write_string(", ")
+        }
+        let (k, v) = entries[i]
+        buf.write_string("\{k}: \{v.to_display_string()}")
+      }
+      buf.write_char('}')
+      buf.to_string()
+    }
+    Bytes(b64) => b64
     Nil => "nil"
   }
 }
@@ -281,10 +342,18 @@ pub fn Span::new(
   events~ : Array[SpanEvent] = [],
   links~ : Array[SpanLink] = [],
 ) -> Span {
+  let norm_trace_id = normalize_id(trace_id)
+  let norm_span_id = normalize_id(span_id)
+  let norm_parent_raw = normalize_id(parent_span_id)
+  let norm_parent_id = if is_all_zero_id(norm_parent_raw) {
+    ""
+  } else {
+    norm_parent_raw
+  }
   {
-    trace_id,
-    span_id,
-    parent_span_id,
+    trace_id: norm_trace_id,
+    span_id: norm_span_id,
+    parent_span_id: norm_parent_id,
     name,
     kind,
     start_time_unix_nano,
@@ -364,7 +433,12 @@ pub fn Span::is_sibling_of(self : Span, other : Span) -> Bool {
 pub(all) struct Trace {
   trace_id : String
   spans : Array[Span]
+  /// Span indices ordered by DFS pre-order (`nested_set_left` ascending).
+  dfs_order : Array[Int32]
   root_index : Int32
+  root_count : Int32
+  orphan_count : Int32
+  clock_skew_count : Int32
   root_name : String
   root_service_name : String
   start_time_unix_nano : Int64
@@ -375,17 +449,21 @@ pub(all) struct Trace {
 
 ///|
 /// Builds an indexed `Trace` from raw spans, linking parent/child edges, sorting
-/// children chronologically, and running a DFS Euler tour to assign nested-set
-/// intervals (`nestedSetLeft`, `nestedSetRight`) and tree depths.
+/// children chronologically, and running an iterative DFS Euler tour to assign
+/// nested-set intervals (`nestedSetLeft`, `nestedSetRight`) and tree depths.
 pub fn Trace::from_spans(trace_id : String, raw_spans : Array[Span]) -> Trace {
+  let norm_trace_id = normalize_id(trace_id)
   let spans : Array[Span] = []
   let span_id_to_index : Map[String, Int32] = Map([])
   for i = 0; i < raw_spans.length(); i = i + 1 {
     let s = raw_spans[i]
+    let norm_sid = normalize_id(s.span_id)
+    let norm_pid_raw = normalize_id(s.parent_span_id)
+    let norm_pid = if is_all_zero_id(norm_pid_raw) { "" } else { norm_pid_raw }
     let copy : Span = {
-      trace_id: s.trace_id,
-      span_id: s.span_id,
-      parent_span_id: s.parent_span_id,
+      trace_id: norm_trace_id,
+      span_id: norm_sid,
+      parent_span_id: norm_pid,
       name: s.name,
       kind: s.kind,
       start_time_unix_nano: s.start_time_unix_nano,
@@ -422,6 +500,7 @@ pub fn Trace::from_spans(trace_id : String, raw_spans : Array[Span]) -> Trace {
 
   // Link parents and children
   let roots : Array[Int32] = []
+  let mut orphan_count = 0
   for i = 0; i < spans.length(); i = i + 1 {
     let pid = spans[i].parent_span_id
     if pid != "" {
@@ -430,7 +509,10 @@ pub fn Trace::from_spans(trace_id : String, raw_spans : Array[Span]) -> Trace {
           spans[i].parent_index = pidx
           spans[pidx].children.push(i)
         }
-        _ => roots.push(i)
+        _ => {
+          orphan_count = orphan_count + 1
+          roots.push(i)
+        }
       }
     } else {
       roots.push(i)
@@ -447,47 +529,77 @@ pub fn Trace::from_spans(trace_id : String, raw_spans : Array[Span]) -> Trace {
     })
   }
 
-  // Euler tour DFS with cycle guard
+  // Iterative Euler tour DFS (explicit stack avoids call-stack overflow on deep traces)
   let visited : Array[Bool] = Array::make(spans.length(), false)
-  let counter : Ref[Int32] = Ref(1)
-  fn dfs(node : Int32, depth : Int32) -> Unit {
-    if visited[node] {
-      return
+  let dfs_order : Array[Int32] = []
+  let mut counter = 1
+  let stack : Array[(Int32, Int32, Bool)] = []
+
+  fn run_iter_dfs(start_node : Int32) -> Unit {
+    stack.push((start_node, 0, true))
+    while stack.length() > 0 {
+      let (node, depth, entering) = stack.pop().unwrap()
+      if entering {
+        if visited[node] {
+          continue
+        }
+        visited[node] = true
+        spans[node].depth = depth
+        spans[node].nested_set_left = counter
+        counter = counter + 1
+        dfs_order.push(node)
+        stack.push((node, depth, false))
+        let children = spans[node].children
+        for j = children.length() - 1; j >= 0; j = j - 1 {
+          let c = children[j]
+          if !visited[c] {
+            stack.push((c, depth + 1, true))
+          }
+        }
+      } else {
+        spans[node].nested_set_right = counter
+        counter = counter + 1
+      }
     }
-    visited[node] = true
-    spans[node].depth = depth
-    spans[node].nested_set_left = counter.val
-    counter.val = counter.val + 1
-    let children = spans[node].children
-    for j = 0; j < children.length(); j = j + 1 {
-      dfs(children[j], depth + 1)
-    }
-    spans[node].nested_set_right = counter.val
-    counter.val = counter.val + 1
   }
 
   for i = 0; i < roots.length(); i = i + 1 {
-    dfs(roots[i], 0)
+    if !visited[roots[i]] {
+      run_iter_dfs(roots[i])
+    }
   }
   // Visit any disconnected cycle nodes if present
   for i = 0; i < spans.length(); i = i + 1 {
     if !visited[i] {
-      dfs(i, 0)
+      run_iter_dfs(i)
     }
   }
 
-  // Compute trace-level bounds & root intrinsics
+  // Compute trace-level bounds, clock-skew count, and root intrinsics
   let mut min_start = 0L
   let mut max_end = 0L
+  let mut clock_skew_count = 0
   if spans.length() > 0 {
     min_start = spans[0].start_time_unix_nano
     max_end = spans[0].end_time_unix_nano
-    for i = 1; i < spans.length(); i = i + 1 {
-      if spans[i].start_time_unix_nano < min_start {
-        min_start = spans[i].start_time_unix_nano
+    for i = 0; i < spans.length(); i = i + 1 {
+      let sp = spans[i]
+      if sp.start_time_unix_nano < min_start {
+        min_start = sp.start_time_unix_nano
       }
-      if spans[i].end_time_unix_nano > max_end {
-        max_end = spans[i].end_time_unix_nano
+      if sp.end_time_unix_nano > max_end {
+        max_end = sp.end_time_unix_nano
+      }
+      let mut skewed = sp.end_time_unix_nano < sp.start_time_unix_nano
+      if !skewed && sp.parent_index >= 0 {
+        let p = spans[sp.parent_index]
+        if sp.start_time_unix_nano < p.start_time_unix_nano ||
+          sp.end_time_unix_nano > p.end_time_unix_nano {
+          skewed = true
+        }
+      }
+      if skewed {
+        clock_skew_count = clock_skew_count + 1
       }
     }
   }
@@ -510,9 +622,13 @@ pub fn Trace::from_spans(trace_id : String, raw_spans : Array[Span]) -> Trace {
     ""
   }
   {
-    trace_id,
+    trace_id: norm_trace_id,
     spans,
+    dfs_order,
     root_index,
+    root_count: roots.length(),
+    orphan_count,
+    clock_skew_count,
     root_name,
     root_service_name,
     start_time_unix_nano: min_start,
@@ -536,7 +652,8 @@ pub fn TraceStore::new() -> TraceStore {
 
 ///|
 pub fn TraceStore::add_trace(self : TraceStore, trace : Trace) -> Unit {
-  match self.trace_index.get(trace.trace_id) {
+  let tid = normalize_id(trace.trace_id)
+  match self.trace_index.get(tid) {
     Some(idx) => {
       // Merge spans into existing trace and rebuild index
       let combined : Array[Span] = []
@@ -547,27 +664,28 @@ pub fn TraceStore::add_trace(self : TraceStore, trace : Trace) -> Unit {
       for i = 0; i < trace.spans.length(); i = i + 1 {
         combined.push(trace.spans[i])
       }
-      self.traces[idx] = Trace::from_spans(trace.trace_id, combined)
+      self.traces[idx] = Trace::from_spans(tid, combined)
     }
     None => {
-      self.trace_index[trace.trace_id] = self.traces.length()
+      self.trace_index[tid] = self.traces.length()
       self.traces.push(trace)
     }
   }
 }
 
 ///|
-/// Groups a flat array of spans by `trace_id` and inserts them into the store.
+/// Groups a flat array of spans by normalized `trace_id` and inserts them into the store.
 pub fn TraceStore::add_spans(self : TraceStore, spans : Array[Span]) -> Unit {
   let groups : Map[String, Array[Span]] = Map([])
   let order : Array[String] = []
   for i = 0; i < spans.length(); i = i + 1 {
     let sp = spans[i]
-    match groups.get(sp.trace_id) {
+    let tid = normalize_id(sp.trace_id)
+    match groups.get(tid) {
       Some(arr) => arr.push(sp)
       None => {
-        groups[sp.trace_id] = [sp]
-        order.push(sp.trace_id)
+        groups[tid] = [sp]
+        order.push(tid)
       }
     }
   }
@@ -596,7 +714,7 @@ pub fn TraceStore::span_count(self : TraceStore) -> Int32 {
 
 ///|
 pub fn TraceStore::get_trace(self : TraceStore, trace_id : String) -> Trace? {
-  match self.trace_index.get(trace_id) {
+  match self.trace_index.get(normalize_id(trace_id)) {
     Some(idx) => Some(self.traces[idx])
     None => None
   }

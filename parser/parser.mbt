@@ -93,22 +93,25 @@ fn Parser::expect(
 ///|
 fn resolve_intrinsic(name : String) -> @ast.Intrinsic? {
   match name {
-    "duration" => Some(Duration)
-    "name" => Some(Name)
-    "status" => Some(Status)
-    "statusMessage" => Some(StatusMessage)
-    "kind" => Some(Kind)
-    "rootName" => Some(RootName)
-    "rootServiceName" => Some(RootServiceName)
-    "traceDuration" => Some(TraceDuration)
-    "nestedSetLeft" => Some(NestedSetLeft)
-    "nestedSetRight" => Some(NestedSetRight)
-    "childCount" => Some(ChildCount)
-    "parent" => Some(Parent)
+    "duration" | "span:duration" => Some(Duration)
+    "name" | "span:name" => Some(Name)
+    "status" | "span:status" => Some(Status)
+    "statusMessage" | "span:statusMessage" => Some(StatusMessage)
+    "kind" | "span:kind" => Some(Kind)
+    "span:id" | "spanID" => Some(SpanId)
+    "trace:id" | "traceID" => Some(TraceId)
+    "rootName" | "trace:rootName" => Some(RootName)
+    "rootServiceName" | "trace:rootService" | "trace:rootServiceName" =>
+      Some(RootServiceName)
+    "traceDuration" | "trace:duration" => Some(TraceDuration)
+    "nestedSetLeft" | "span:nestedSetLeft" => Some(NestedSetLeft)
+    "nestedSetRight" | "span:nestedSetRight" => Some(NestedSetRight)
+    "childCount" | "span:childCount" => Some(ChildCount)
+    "parent" | "span:parent" => Some(Parent)
     "event:name" => Some(EventName)
     "event:timeSinceStart" => Some(EventTimeSinceStart)
-    "link:traceID" => Some(LinkTraceId)
-    "link:spanID" => Some(LinkSpanId)
+    "link:traceID" | "link:traceId" => Some(LinkTraceId)
+    "link:spanID" | "link:spanId" => Some(LinkSpanId)
     "instrumentation:name" => Some(InstrumentationName)
     "instrumentation:version" => Some(InstrumentationVersion)
     _ => None
@@ -301,6 +304,11 @@ fn token_to_structural_op(kind : @lexer.TokenKind) -> @ast.StructuralOp? {
     BangShiftLeft => Some(NotAncestor)
     BangLt => Some(NotParent)
     BangTilde => Some(NotSibling)
+    AmpShiftRight => Some(UnionDescendant)
+    AmpGt => Some(UnionChild)
+    AmpShiftLeft => Some(UnionAncestor)
+    AmpLt => Some(UnionParent)
+    AmpTilde => Some(UnionSibling)
     _ => None
   }
 }
@@ -770,25 +778,40 @@ fn Parser::parse_pipeline_stage(
       ignore(self.expect(LParen, "`(` after `quantile_over_time`"))
       let attr = self.parse_attr_ref()
       ignore(self.expect(Comma, "`,` between attribute and quantile value"))
-      let q_tok = self.peek()
-      let q = match q_tok.kind {
-        FloatLit(f) => {
+      let quantiles : Array[Double] = []
+      while true {
+        let sign = if self.peek().kind == Minus {
           ignore(self.advance())
-          f
+          -1.0
+        } else {
+          1.0
         }
-        IntLit(i) => {
+        let q_tok = self.peek()
+        let q = match q_tok.kind {
+          FloatLit(f) => {
+            ignore(self.advance())
+            sign * f
+          }
+          IntLit(i) => {
+            ignore(self.advance())
+            sign * i.to_double()
+          }
+          _ =>
+            raise self.error_at(
+              q_tok.span,
+              "Expected numeric quantile in `quantile_over_time(attr, p1, ...)`",
+            )
+        }
+        quantiles.push(q)
+        if self.peek().kind == Comma {
           ignore(self.advance())
-          i.to_double()
+        } else {
+          break
         }
-        _ =>
-          raise self.error_at(
-            q_tok.span,
-            "Expected numeric quantile in `quantile_over_time(attr, p)`",
-          )
       }
       ignore(self.expect(RParen, "`)` after `quantile_over_time(...)`"))
       let group_by = self.parse_optional_by_clause()
-      MetricsOp(QuantileOverTime(q), Some(attr), group_by, tok.span)
+      MetricsOp(QuantileOverTime(quantiles), Some(attr), group_by, tok.span)
     }
     _ =>
       raise self.error_at(
