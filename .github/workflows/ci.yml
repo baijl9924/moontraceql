@@ -23,8 +23,12 @@ jobs:
       - name: Show MoonBit version
         run: moon version --all
 
-      - name: Type-check with warnings denied
-        run: moon check --deny-warn
+      - name: Type-check across all targets with warnings denied
+        run: |
+          moon check --deny-warn --target wasm-gc
+          moon check --deny-warn --target wasm
+          moon check --deny-warn --target js
+          moon check --deny-warn --target native
 
       - name: Verify formatting
         run: |
@@ -38,8 +42,24 @@ jobs:
           moon test --deny-warn --target js
           moon test --deny-warn --target native
 
-      - name: Verify runnable CLI demo
+      - name: Verify runnable CLIs (WasmGC demo, JS file/JSON CLI, Native async/fs CLI)
         run: |
           moon run cmd/main -- demo
+          moon run cmd/main -- diff tr-checkout-200 tr-checkout-502
           moon run cmd/main -- fmt '{resource.service.name="api"}>>{status=error}'
           moon run cmd/main -- lint '{ .service.name =~ ".*" }'
+          moon run --target js cmd/main -- stats --file examples/collector_export.ndjson --json
+          moon run --target native cmd/cli -- diff --file examples/collector_export.ndjson tr-agent-fast tr-agent-n-plus-one
+
+      - name: Build MoonBit JS browser engine and verify ESM exports
+        run: |
+          moon build --deny-warn --target js --release --strip web
+          node --input-type=module -e '
+            import * as eng from "./_build/js/release/build/web/web.js";
+            const ds = eng.sample_dataset();
+            const out = JSON.parse(eng.analyze_query_json(ds, "{ status = error }"));
+            if (!out.ok || out.result.matched_count < 1) process.exit(1);
+            const redos = JSON.parse(eng.run_redos_probe_json(25));
+            if (!redos.ok || !redos.matched_positive || redos.matched_negative) process.exit(1);
+            console.log("Browser ESM engine verified:", Object.keys(eng).length, "exports");
+          '

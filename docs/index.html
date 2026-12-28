@@ -1,0 +1,249 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="auto">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%230969da'/%3E%3Ctext x='16' y='22' text-anchor='middle' font-family='monospace' font-size='15' font-weight='700' fill='%23ffffff'%3EMT%3C/text%3E%3C/svg%3E">
+  <meta name="description" content="MoonTraceQL interactive browser playground powered by a pure MoonBit OpenTelemetry TraceQL v2 query engine, static linter, critical-path waterfall, trace diff, and linear-time NFA regex engine.">
+  <title>MoonTraceQL Playground | Pure-MoonBit OpenTelemetry TraceQL v2 Engine</title>
+  <link rel="stylesheet" href="./styles.css">
+</head>
+<body>
+  <a href="#main-content" class="skip-link visually-hidden">Skip to main content</a>
+
+  <header class="site-header">
+    <div class="header-inner">
+      <div class="brand-group">
+        <div class="brand-mark" aria-hidden="true">MT</div>
+        <div>
+          <p class="brand-title">MoonTraceQL</p>
+          <p class="brand-sub" data-i18n="subtitle">Pure-MoonBit OpenTelemetry TraceQL v2 Engine (Client-Side JS Build)</p>
+        </div>
+      </div>
+
+      <div class="header-actions">
+        <span class="engine-pill" id="engine-status-pill" data-i18n="engineLoading">Loading MoonBit engine...</span>
+        <button type="button" class="btn btn-ghost" id="lang-toggle" aria-label="Switch interface language">中文</button>
+        <button type="button" class="btn btn-ghost" id="theme-toggle" aria-label="Switch color theme">Theme: Auto</button>
+        <a class="btn btn-ghost" href="https://github.com/baijl9924/moontraceql" target="_blank" rel="noopener noreferrer">GitHub</a>
+      </div>
+    </div>
+  </header>
+
+  <main class="container">
+    <div class="hero-strip">
+      <div>
+        <h1 id="main-content" tabindex="-1" data-i18n="heroTitle">Interactive TraceQL v2 Playground</h1>
+        <p class="hero-desc" data-i18n="heroDesc">
+          Run OpenTelemetry TraceQL v2 queries, static performance linting, critical-path waterfall analysis, latency diffing, and Thompson NFA ReDoS verification directly in your browser. Zero backend, zero external dependencies.
+        </p>
+      </div>
+      <div class="kpi-grid" aria-label="Loaded dataset summary">
+        <div class="kpi-card">
+          <span class="kpi-label" data-i18n="kpiTraces">Traces</span>
+          <strong class="kpi-value" id="kpi-traces">-</strong>
+        </div>
+        <div class="kpi-card">
+          <span class="kpi-label" data-i18n="kpiSpans">Spans</span>
+          <strong class="kpi-value" id="kpi-spans">-</strong>
+        </div>
+        <div class="kpi-card">
+          <span class="kpi-label" data-i18n="kpiServices">Services</span>
+          <strong class="kpi-value" id="kpi-services">-</strong>
+        </div>
+        <div class="kpi-card">
+          <span class="kpi-label" data-i18n="kpiErrors">Error Spans</span>
+          <strong class="kpi-value kpi-err" id="kpi-errors">-</strong>
+        </div>
+        <div class="kpi-card">
+          <span class="kpi-label" data-i18n="kpiLatency">Engine Time</span>
+          <strong class="kpi-value" id="kpi-latency">-</strong>
+        </div>
+      </div>
+    </div>
+
+    <section class="query-workbench" aria-labelledby="query-section-heading">
+      <div class="section-head">
+        <h2 id="query-section-heading" data-i18n="queryHeading">TraceQL v2 Query &amp; Presets</h2>
+        <div class="toolbar-actions">
+          <button type="button" class="btn btn-secondary" id="btn-format" data-i18n="btnFormat">Format</button>
+          <button type="button" class="btn btn-primary" id="btn-run" data-i18n="btnRun">Run Query</button>
+        </div>
+      </div>
+
+      <div class="preset-bar" id="preset-bar" role="group" aria-label="Preset TraceQL queries"></div>
+
+      <div class="editor-group">
+        <label for="query-input" class="field-label" data-i18n="queryLabel">TraceQL Expression</label>
+        <p id="query-hint" class="field-hint" data-i18n="queryHint">
+          Press Ctrl/Cmd + Enter to execute. Supports 18 intrinsics, 6 attribute scopes, parent.*, 12 structural operators, aggregates, and 8 TraceQL Metrics functions.
+        </p>
+        <textarea
+          id="query-input"
+          class="code-input"
+          rows="3"
+          spellcheck="false"
+          autocomplete="off"
+          aria-describedby="query-hint"
+        ></textarea>
+      </div>
+
+      <div id="error-banner" class="alert-banner" role="alert" hidden></div>
+      <div id="status-announcer" class="visually-hidden" aria-live="polite" aria-atomic="true"></div>
+    </section>
+
+    <section class="workspace-tabs" aria-label="Analysis workspace">
+      <div class="tablist" role="tablist" aria-label="MoonTraceQL views">
+        <button type="button" role="tab" id="tab-results" aria-selected="true" tabindex="0" data-panel="panel-results" data-i18n="tabResults">Results &amp; Linter</button>
+        <button type="button" role="tab" id="tab-waterfall" aria-selected="false" tabindex="-1" data-panel="panel-waterfall" data-i18n="tabWaterfall">Waterfall &amp; Critical Path</button>
+        <button type="button" role="tab" id="tab-diff" aria-selected="false" tabindex="-1" data-panel="panel-diff" data-i18n="tabDiff">Trace Latency Diff</button>
+        <button type="button" role="tab" id="tab-data" aria-selected="false" tabindex="-1" data-panel="panel-data" data-i18n="tabData">OTLP Data &amp; ReDoS Lab</button>
+      </div>
+
+      <div role="tabpanel" id="panel-results" aria-labelledby="tab-results">
+        <div class="panel-card">
+          <div class="subpanel">
+            <div class="subpanel-head">
+              <h3 data-i18n="lintHeading">Static Linter Diagnostics</h3>
+              <span class="badge badge-neutral" id="lint-count-badge">0 diagnostics</span>
+            </div>
+            <div id="diagnostics-container" class="diag-list"></div>
+          </div>
+
+          <div class="subpanel">
+            <div class="subpanel-head">
+              <h3 data-i18n="outputHeading">Query Output</h3>
+              <span class="badge badge-neutral" id="result-meta-badge">-</span>
+            </div>
+            <div id="results-container"></div>
+          </div>
+        </div>
+      </div>
+
+      <div role="tabpanel" id="panel-waterfall" aria-labelledby="tab-waterfall" hidden>
+        <div class="panel-card">
+          <div class="controls-row">
+            <div class="control-field">
+              <label for="waterfall-trace-select" class="field-label" data-i18n="selectTrace">Inspect Trace</label>
+              <select id="waterfall-trace-select" class="select-input"></select>
+            </div>
+            <div class="legend-row" aria-label="Waterfall legend">
+              <span class="legend-item"><span class="swatch swatch-crit"></span><span data-i18n="legendCrit">Critical path</span></span>
+              <span class="legend-item"><span class="swatch swatch-match"></span><span data-i18n="legendMatch">Query matched</span></span>
+              <span class="legend-item"><span class="swatch swatch-err"></span><span data-i18n="legendErr">Error span</span></span>
+            </div>
+          </div>
+
+          <div class="waterfall-layout">
+            <div class="waterfall-main">
+              <h3 data-i18n="cpHeading">Critical-Path Bottleneck Breakdown</h3>
+              <div id="cp-breakdown" class="cp-bars"></div>
+
+              <h3 data-i18n="timelineHeading">Interactive Span Timeline</h3>
+              <p class="field-hint" data-i18n="timelineHint">Select any span row to inspect its OpenTelemetry attributes, events, links, and Euler-tour coordinates.</p>
+              <div id="waterfall-timeline" class="timeline-list"></div>
+            </div>
+
+            <aside class="span-inspector" aria-labelledby="inspector-heading">
+              <h3 id="inspector-heading" data-i18n="inspectorHeading">Span Inspector</h3>
+              <div id="span-detail-body" class="inspector-body"></div>
+            </aside>
+          </div>
+        </div>
+      </div>
+
+      <div role="tabpanel" id="panel-diff" aria-labelledby="tab-diff" hidden>
+        <div class="panel-card">
+          <div class="controls-row">
+            <div class="control-field">
+              <label for="diff-base-select" class="field-label" data-i18n="diffBase">Baseline Trace</label>
+              <select id="diff-base-select" class="select-input"></select>
+            </div>
+            <div class="control-field">
+              <label for="diff-cand-select" class="field-label" data-i18n="diffCand">Candidate Trace</label>
+              <select id="diff-cand-select" class="select-input"></select>
+            </div>
+            <div class="toolbar-actions align-end">
+              <button type="button" class="btn btn-secondary" id="btn-diff-checkout" data-i18n="diffPresetCheckout">Checkout 200 vs 502</button>
+              <button type="button" class="btn btn-secondary" id="btn-diff-agent" data-i18n="diffPresetAgent">Agent Fast vs N+1</button>
+              <button type="button" class="btn btn-primary" id="btn-run-diff" data-i18n="btnCompare">Compare</button>
+            </div>
+          </div>
+
+          <div id="diff-summary-kpis" class="kpi-grid diff-kpis"></div>
+          <div id="diff-results-container"></div>
+        </div>
+      </div>
+
+      <div role="tabpanel" id="panel-data" aria-labelledby="tab-data" hidden>
+        <div class="panel-card two-col-grid">
+          <div class="subpanel">
+            <div class="subpanel-head">
+              <h3 data-i18n="dataHeading">Custom OTLP JSON / Collector NDJSON</h3>
+              <div class="toolbar-actions">
+                <label for="otlp-file-input" class="btn btn-secondary file-label" data-i18n="btnUpload">Upload File</label>
+                <input type="file" id="otlp-file-input" class="visually-hidden" accept=".json,.ndjson,.jsonl,.txt">
+                <button type="button" class="btn btn-ghost" id="btn-reset-data" data-i18n="btnReset">Reset Sample</button>
+              </div>
+            </div>
+            <label for="otlp-textarea" class="visually-hidden">OTLP JSON or NDJSON payload</label>
+            <p id="otlp-hint" class="field-hint" data-i18n="otlpHint">
+              Paste any OpenTelemetry OTLP/JSON (`resourceSpans`), simplified `{ spans: [...] }`, batch JSON array, or multi-line Collector NDJSON. Everything stays local in your browser.
+            </p>
+            <textarea
+              id="otlp-textarea"
+              class="code-input code-tall"
+              rows="12"
+              spellcheck="false"
+              aria-describedby="otlp-hint"
+            ></textarea>
+            <div class="toolbar-actions">
+              <button type="button" class="btn btn-primary" id="btn-apply-data" data-i18n="btnApplyData">Parse &amp; Re-Index Store</button>
+            </div>
+          </div>
+
+          <div class="subpanel">
+            <div class="subpanel-head">
+              <h3 data-i18n="redosHeading">Thompson NFA ReDoS Immunity Lab</h3>
+              <span class="badge badge-ok" data-i18n="redosBadge">Guaranteed O(n*m)</span>
+            </div>
+            <p class="field-hint" data-i18n="redosDesc">
+              Classic Cox pathological regex <code>(a?){n}a{n}</code> matched against <code>a^n</code> and rejected on <code>a^(n-1)b</code>. Backtracking engines hang exponentially around n=25; MoonTraceQL executes linearly inside MoonBit's NFA VM.
+            </p>
+            <div class="controls-row">
+              <div class="control-field grow">
+                <label for="redos-n-range" class="field-label">
+                  <span data-i18n="redosParam">Repetition size n</span>: <strong id="redos-n-val">25</strong>
+                </label>
+                <input type="range" id="redos-n-range" min="10" max="40" value="25" step="1">
+              </div>
+              <div class="toolbar-actions align-end">
+                <button type="button" class="btn btn-secondary" id="btn-redos-single" data-i18n="btnRunOnce">Run n</button>
+                <button type="button" class="btn btn-primary" id="btn-redos-sweep" data-i18n="btnRunSweep">Sweep n=10..35</button>
+              </div>
+            </div>
+            <div id="redos-chart-wrap" class="chart-wrap"></div>
+            <div id="redos-table-wrap"></div>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <p data-i18n="footerNote">
+        MoonTraceQL (Apache-2.0) compiles pure MoonBit source directly to browser ESM via <code>moon build --target js --release --strip web</code>.
+      </p>
+      <p>
+        <a href="https://github.com/baijl9924/moontraceql" target="_blank" rel="noopener noreferrer">Source</a>
+        &middot;
+        <a href="https://github.com/baijl9924/moontraceql/blob/main/BENCHMARKS.md" target="_blank" rel="noopener noreferrer">Benchmarks</a>
+      </p>
+    </div>
+  </footer>
+
+  <script type="module" src="./app.js"></script>
+</body>
+</html>

@@ -118,6 +118,17 @@ test "readme: query microservices and AI agent OTLP traces with TraceQL v2" {
   )
   let diags = @moontraceql.lint_query("{ .service.name =~ \".*\" }")
   assert_eq(diags.length(), 2)
+
+  // 5. OTLP NDJSON auto-parsing & trace latency diff
+  let ext = @moontraceql.parse_otlp_auto(
+    @moontraceql.extended_otlp_ndjson_dataset(),
+  )
+  assert_eq(ext.trace_count(), 5)
+  let diff = @moontraceql.diff_traces(
+    ext.get_trace("tr-agent-fast").unwrap(),
+    ext.get_trace("tr-agent-n-plus-one").unwrap(),
+  )
+  assert_true(diff.delta_duration_ns > 1_000_000_000L)
 }
 ```
 

@@ -1,0 +1,16 @@
+import {
+  "moonbitlang/core/bench",
+  "baijl9924/moontraceql" @tql,
+  "baijl9924/moontraceql/engine",
+  "baijl9924/moontraceql/linter",
+  "baijl9924/moontraceql/model",
+  "baijl9924/moontraceql/regex",
+}
+
+supported_targets = "-all+js"
+
+pkgtype(kind: "foreign_library")
+
+options(
+  link: { "js": { "format": "esm" } },
+)

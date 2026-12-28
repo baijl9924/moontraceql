@@ -3,3 +3,4 @@ target/
 .mooncakes/
 *.log
 uncovered.log
+docs/moontraceql_engine.js
