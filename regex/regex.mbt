@@ -63,6 +63,12 @@ pub fn Regex::has_metacharacters(self : Regex) -> Bool {
 }
 
 ///|
+/// Returns the number of compiled Thompson NFA bytecode instructions.
+pub fn Regex::instruction_count(self : Regex) -> Int32 {
+  self.program.length()
+}
+
+///|
 priv struct Parser {
   chars : Array[Char]
   mut pos : Int32
@@ -444,7 +450,21 @@ fn Parser::parse_class_item(
 }
 
 ///|
-fn emit_node(node : Node, prog : Array[Inst]) -> Unit {
+const MAX_NFA_INSTRUCTIONS : Int32 = 8192
+
+///|
+fn check_prog_limit(prog : Array[Inst]) -> Unit raise RegexError {
+  if prog.length() >= MAX_NFA_INSTRUCTIONS {
+    raise InvalidPattern(
+      "Compiled NFA exceeds instruction limit (\{MAX_NFA_INSTRUCTIONS})",
+      0,
+    )
+  }
+}
+
+///|
+fn emit_node(node : Node, prog : Array[Inst]) -> Unit raise RegexError {
+  check_prog_limit(prog)
   match node {
     Empty => ()
     Matcher(m) => prog.push(Consume(m))
@@ -465,6 +485,7 @@ fn emit_node(node : Node, prog : Array[Inst]) -> Unit {
       // Build a chain of Split instructions for n-way alternation.
       let jmp_patches : Array[Int32] = []
       for i = 0; i < branches.length() - 1; i = i + 1 {
+        check_prog_limit(prog)
         let split_idx = prog.length()
         prog.push(Split(0, 0))
         let left_start = prog.length()
@@ -487,6 +508,7 @@ fn emit_node(node : Node, prog : Array[Inst]) -> Unit {
       }
       match max_rep {
         None => {
+          check_prog_limit(prog)
           let loop_start = prog.length()
           let split_idx = prog.length()
           prog.push(Split(0, 0))
@@ -499,6 +521,7 @@ fn emit_node(node : Node, prog : Array[Inst]) -> Unit {
         Some(max_val) => {
           let opt_count = max_val - min_rep
           for _i = 0; _i < opt_count; _i = _i + 1 {
+            check_prog_limit(prog)
             let split_idx = prog.length()
             prog.push(Split(0, 0))
             let body_start = prog.length()

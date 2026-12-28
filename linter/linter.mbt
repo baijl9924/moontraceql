@@ -188,6 +188,18 @@ fn lint_attr(
         suggestion: Some("Use explicit scope `\{suggested}` for faster lookups"),
       })
     }
+    ParentScopedAttr(Unscoped, key) => {
+      let suggested = suggest_scope_for_unscoped(key)
+      diags.push({
+        severity: Warning,
+        code: "W002",
+        message: "Unscoped parent attribute `parent.\{key}` scans both span and resource scopes",
+        span,
+        suggestion: Some(
+          "Use explicit scope `parent.\{suggested}` for faster lookups",
+        ),
+      })
+    }
     _ => ()
   }
 }

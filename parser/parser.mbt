@@ -183,6 +183,11 @@ fn Parser::parse_attr_ref(self : Parser) -> @ast.AttributeRef raise ParseError {
         ignore(self.advance())
         let sub = self.peek()
         match sub.kind {
+          Dot => {
+            ignore(self.advance())
+            let path = self.parse_attr_path_segments()
+            ParentScopedAttr(Unscoped, path)
+          }
           Ident(next_head) =>
             match resolve_scope(next_head) {
               Some(scope) if self.peek_at(1).kind == Dot => {

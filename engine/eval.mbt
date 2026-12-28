@@ -570,6 +570,26 @@ fn eval_field_value(
 }
 
 ///|
+/// Flattens and deduplicates an array of spansets in O(N log N) using a single
+/// visited map and single sort (replacing repeated O(N^2 log N) pairwise merges).
+fn flatten_spansets(sets : Array[Array[Int32]]) -> Array[Int32] {
+  let out : Array[Int32] = []
+  let seen : Map[Int32, Bool] = Map([])
+  for i = 0; i < sets.length(); i = i + 1 {
+    let s = sets[i]
+    for j = 0; j < s.length(); j = j + 1 {
+      let idx = s[j]
+      if !seen.contains(idx) {
+        seen[idx] = true
+        out.push(idx)
+      }
+    }
+  }
+  out.sort()
+  out
+}
+
+///|
 fn merge_span_indices(a : Array[Int32], b : Array[Int32]) -> Array[Int32] {
   let out : Array[Int32] = []
   let seen : Map[Int32, Bool] = Map([])
@@ -834,10 +854,7 @@ fn apply_trace_pipeline(
       Select(attrs, _) => selected_attrs = attrs
       Coalesce(_) =>
         if sets.length() > 0 {
-          let mut combined : Array[Int32] = []
-          for j = 0; j < sets.length(); j = j + 1 {
-            combined = merge_span_indices(combined, sets[j])
-          }
+          let combined = flatten_spansets(sets)
           sets = if combined.length() > 0 { [combined] } else { [] }
           is_grouped = false
         }
@@ -879,11 +896,7 @@ fn apply_trace_pipeline(
             }
           }
           if all_singletons {
-            let mut combined : Array[Int32] = []
-            for j = 0; j < sets.length(); j = j + 1 {
-              combined = merge_span_indices(combined, sets[j])
-            }
-            [combined]
+            [flatten_spansets(sets)]
           } else {
             sets
           }
@@ -949,31 +962,30 @@ pub fn eval(
     if final_sets.length() == 0 {
       continue
     }
-    let mut flat_indices : Array[Int32] = []
-    for j = 0; j < final_sets.length(); j = j + 1 {
-      flat_indices = merge_span_indices(flat_indices, final_sets[j])
-    }
+    let flat_indices = flatten_spansets(final_sets)
     let span_ids : Array[String] = []
     let rows : Array[SelectedRow] = []
-    for j = 0; j < flat_indices.length(); j = j + 1 {
-      let sp = trace.spans[flat_indices[j]]
-      span_ids.push(sp.span_id)
-      let fields : Array[(String, @model.AttrValue)] = []
-      for k = 0; k < selected_attrs.length(); k = k + 1 {
-        let attr_ref = selected_attrs[k]
-        fields.push(
-          (@ast.format_attr_ref(attr_ref), resolve_attr(trace, sp, attr_ref)),
-        )
+    if metrics_stage is None {
+      for j = 0; j < flat_indices.length(); j = j + 1 {
+        let sp = trace.spans[flat_indices[j]]
+        span_ids.push(sp.span_id)
+        let fields : Array[(String, @model.AttrValue)] = []
+        for k = 0; k < selected_attrs.length(); k = k + 1 {
+          let attr_ref = selected_attrs[k]
+          fields.push(
+            (@ast.format_attr_ref(attr_ref), resolve_attr(trace, sp, attr_ref)),
+          )
+        }
+        rows.push({
+          trace_id: trace.trace_id,
+          span_id: sp.span_id,
+          span_name: sp.name,
+          service_name: sp.service_name(),
+          duration_ns: sp.duration_ns(),
+          status: sp.status,
+          fields,
+        })
       }
-      rows.push({
-        trace_id: trace.trace_id,
-        span_id: sp.span_id,
-        span_name: sp.name,
-        service_name: sp.service_name(),
-        duration_ns: sp.duration_ns(),
-        status: sp.status,
-        fields,
-      })
     }
     matched_traces.push({
       trace_id: trace.trace_id,

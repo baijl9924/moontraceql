@@ -98,3 +98,17 @@ test "linter suggests resource scope for k8s/cloud/host and span scope for gen_a
   assert_true(d[0].suggestion.unwrap().contains("resource.k8s.pod.name"))
   assert_true(d[1].suggestion.unwrap().contains("span.gen_ai.tool.name"))
 }
+
+///|
+test "linter catches unscoped parent attributes with W002 scope suggestions" {
+  let d = @linter.lint(
+    @parser.parse(
+      "{ parent.service.name = \"gateway\" && parent..db.system = \"postgresql\" }",
+    ),
+  )
+  assert_eq(d.length(), 2)
+  assert_eq(d[0].code, "W002")
+  assert_eq(d[1].code, "W002")
+  assert_true(d[0].suggestion.unwrap().contains("parent.resource.service.name"))
+  assert_true(d[1].suggestion.unwrap().contains("parent.span.db.system"))
+}
