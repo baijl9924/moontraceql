@@ -135,3 +135,35 @@ test "end-to-end incremental trace merging across multiple OTLP batches" {
     _ => fail("Expected TraceResults")
   }
 }
+
+///|
+test "end-to-end extended NDJSON dataset, trace diff, and JSON serialization" {
+  let store = @moontraceql.parse_otlp_auto(
+    @moontraceql.extended_otlp_ndjson_dataset(),
+  )
+  assert_eq(store.trace_count(), 5)
+  let stats_json = @moontraceql.store_stats_to_json(store).stringify()
+  assert_true(stats_json.contains("\"trace_count\":5"))
+  assert_true(stats_json.contains("tr-agent-n-plus-one"))
+
+  let base = store.get_trace("tr-agent-fast").unwrap()
+  let cand = store.get_trace("tr-agent-n-plus-one").unwrap()
+  let diff = @moontraceql.diff_traces(base, cand)
+  assert_true(diff.delta_duration_ns > 1_000_000_000L)
+  assert_eq(diff.candidate_error_count, 1)
+  let diff_json = @moontraceql.trace_diff_to_json(diff).stringify()
+  assert_true(diff_json.contains("mcp-search-server"))
+  assert_true(diff_json.contains("\"candidate_count\":4"))
+
+  let wf_json = @moontraceql.trace_waterfall_to_json(cand, matched_span_ids=[
+    "an-tool-3",
+  ]).stringify()
+  assert_true(wf_json.contains("\"is_matched\":true"))
+  assert_true(wf_json.contains("rate limit 429"))
+
+  let q_out = @moontraceql.execute(
+    store, "{ resource.service.name = \"mcp-search-server\" } | count() >= 3",
+  )
+  let q_json = @moontraceql.eval_output_to_json(q_out).stringify()
+  assert_true(q_json.contains("tr-agent-n-plus-one"))
+}

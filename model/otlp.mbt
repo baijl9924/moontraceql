@@ -16,14 +16,84 @@ pub impl Show for OtlpParseError with fn output(self, logger) {
 
 ///|
 /// Parses an OpenTelemetry OTLP/JSON `ExportTraceServiceRequest` document
-/// (`{ "resourceSpans": [...] }`) or a simplified `{ "spans": [...] }` payload
-/// into an indexed `TraceStore`.
+/// (`{ "resourceSpans": [...] }`), a JSON array of OTLP batch objects, or a
+/// simplified `{ "spans": [...] }` payload into an indexed `TraceStore`.
 pub fn parse_otlp_json(input : String) -> TraceStore raise OtlpParseError {
   let root = @json.parse(input) catch {
     err => raise InvalidJson(err.to_string())
   }
   let store = TraceStore::new()
+  ingest_otlp_json_node(root, store)
+  store
+}
+
+///|
+/// Parses newline-delimited OpenTelemetry OTLP JSON (NDJSON, as written by the
+/// OpenTelemetry Collector file exporter). Blank lines are skipped and spans
+/// sharing a `traceId` across lines are merged and deduplicated by `spanId`.
+pub fn parse_otlp_ndjson(input : String) -> TraceStore raise OtlpParseError {
+  let store = TraceStore::new()
+  let mut parsed_lines = 0
+  let mut line_no = 0
+  for raw_line in input.split("\n") {
+    line_no = line_no + 1
+    let trimmed = raw_line.trim().to_owned()
+    if trimmed.is_empty() {
+      continue
+    }
+    let root = @json.parse(trimmed) catch {
+      err => raise InvalidJson("line \{line_no}: \{err.to_string()}")
+    }
+    ingest_otlp_json_node(root, store) catch {
+      InvalidJson(msg) => raise InvalidJson("line \{line_no}: \{msg}")
+      InvalidSchema(msg) => raise InvalidSchema("line \{line_no}: \{msg}")
+    }
+    parsed_lines = parsed_lines + 1
+  }
+  if parsed_lines == 0 {
+    raise InvalidSchema("NDJSON input contains no OTLP JSON records")
+  }
+  store
+}
+
+///|
+/// Auto-detects and parses either standard OTLP JSON (single object or array of
+/// batches) or newline-delimited OTLP NDJSON into an indexed `TraceStore`.
+pub fn parse_otlp_auto(input : String) -> TraceStore raise OtlpParseError {
+  let trimmed = input.trim().to_owned()
+  if trimmed.is_empty() {
+    raise InvalidSchema("Empty OTLP input")
+  }
+  let parsed_single : Result[TraceStore, OtlpParseError] = Ok(
+    parse_otlp_json(trimmed),
+  ) catch {
+    err => Err(err)
+  }
+  match parsed_single {
+    Ok(store) => store
+    Err(single_err) =>
+      if trimmed.contains("\n") {
+        parse_otlp_ndjson(trimmed)
+      } else {
+        raise single_err
+      }
+  }
+}
+
+///|
+fn ingest_otlp_json_node(
+  root : Json,
+  store : TraceStore,
+) -> Unit raise OtlpParseError {
   match root {
+    Array(batches) => {
+      if batches.length() == 0 {
+        return
+      }
+      for i = 0; i < batches.length(); i = i + 1 {
+        ingest_otlp_json_node(batches[i], store)
+      }
+    }
     Object(obj) =>
       match obj.get("resourceSpans") {
         Some(Array(resource_spans)) => {
@@ -32,7 +102,6 @@ pub fn parse_otlp_json(input : String) -> TraceStore raise OtlpParseError {
             parse_resource_span(resource_spans[i], all_spans)
           }
           store.add_spans(all_spans)
-          store
         }
         None =>
           match obj.get("spans") {
@@ -51,7 +120,6 @@ pub fn parse_otlp_json(input : String) -> TraceStore raise OtlpParseError {
                 all_spans.push(sp)
               }
               store.add_spans(all_spans)
-              store
             }
             _ =>
               raise InvalidSchema(
@@ -60,7 +128,10 @@ pub fn parse_otlp_json(input : String) -> TraceStore raise OtlpParseError {
           }
         _ => raise InvalidSchema("`resourceSpans` must be a JSON array")
       }
-    _ => raise InvalidSchema("OTLP root payload must be a JSON object")
+    _ =>
+      raise InvalidSchema(
+        "OTLP root payload must be a JSON object or array of OTLP batches",
+      )
   }
 }
 

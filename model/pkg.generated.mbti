@@ -8,7 +8,11 @@ import {
 // Values
 pub fn format_duration_ns(Int64) -> String
 
+pub fn parse_otlp_auto(String) -> TraceStore raise OtlpParseError
+
 pub fn parse_otlp_json(String) -> TraceStore raise OtlpParseError
+
+pub fn parse_otlp_ndjson(String) -> TraceStore raise OtlpParseError
 
 // Errors
 #derive(Eq, @debug.Debug)

@@ -10,7 +10,11 @@ import {
 // Values
 pub fn compute_critical_path(@model.Trace) -> CriticalPathReport
 
+pub fn diff_traces(@model.Trace, @model.Trace) -> TraceDiffReport
+
 pub fn eval(@model.TraceStore, @ast.Query) -> EvalOutput raise EvalError
+
+pub fn render_trace_diff(TraceDiffReport) -> String
 
 pub fn render_waterfall(@model.Trace, matched_span_ids? : Array[String], highlight_critical_path? : Bool, bar_width? : Int32) -> String
 
@@ -89,6 +93,22 @@ pub(all) struct MetricsResult {
 }
 
 #derive(Eq, @debug.Debug)
+pub(all) struct OperationDelta {
+  service_name : String
+  span_name : String
+  baseline_count : Int32
+  candidate_count : Int32
+  baseline_total_ns : Int64
+  candidate_total_ns : Int64
+  baseline_avg_ns : Int64
+  candidate_avg_ns : Int64
+  delta_total_ns : Int64
+  baseline_errors : Int32
+  candidate_errors : Int32
+  status_tag : String
+}
+
+#derive(Eq, @debug.Debug)
 pub(all) struct SelectedRow {
   trace_id : String
   span_id : String
@@ -104,6 +124,32 @@ pub(all) struct ServiceCriticalTime {
   service_name : String
   self_time_ns : Int64
   pct_of_trace : Double
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct ServiceDelta {
+  service_name : String
+  baseline_self_ns : Int64
+  candidate_self_ns : Int64
+  delta_ns : Int64
+  baseline_pct : Double
+  candidate_pct : Double
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct TraceDiffReport {
+  baseline_trace_id : String
+  candidate_trace_id : String
+  baseline_duration_ns : Int64
+  candidate_duration_ns : Int64
+  delta_duration_ns : Int64
+  duration_ratio : Double
+  baseline_span_count : Int32
+  candidate_span_count : Int32
+  baseline_error_count : Int32
+  candidate_error_count : Int32
+  service_deltas : Array[ServiceDelta]
+  operation_deltas : Array[OperationDelta]
 }
 
 // Type aliases

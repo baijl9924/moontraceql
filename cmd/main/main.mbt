@@ -1,26 +1,80 @@
 ///|
 fn print_usage() -> Unit {
   println(
-    "MoonTraceQL — Pure-MoonBit OpenTelemetry TraceQL v2 Query Engine & CLI",
+    "MoonTraceQL: Pure-MoonBit OpenTelemetry TraceQL v2 Query Engine & CLI",
   )
   println("")
   println("Usage:")
   println(
-    "  moon run cmd/main -- demo                 Run full Microservices + AI Agent observability showcase",
+    "  moon run cmd/main -- demo                              Run full Microservices + AI Agent observability showcase",
   )
   println(
-    "  moon run cmd/main -- query '<traceql>'    Execute a TraceQL v2 query against the sample OTLP store",
+    "  moon run cmd/main -- stats [--file <path>] [--json]    Inspect loaded OTLP JSON/NDJSON trace inventory",
+  )
+  println("  moon run cmd/main -- query [--file <path>] [--json] '<traceql>'")
+  println(
+    "  moon run cmd/main -- diff [--file <path>] [--json] <baseline_id> <candidate_id>",
   )
   println(
-    "  moon run cmd/main -- lint  '<traceql>'    Run static semantic checks & performance linter",
+    "  moon run cmd/main -- lint [--json] '<traceql>'         Run static semantic checks & performance linter",
   )
   println(
-    "  moon run cmd/main -- fmt   '<traceql>'    Pretty-print a TraceQL query in canonical form",
+    "  moon run cmd/main -- fmt '<traceql>'                   Pretty-print a TraceQL query in canonical form",
   )
   println(
-    "  moon run cmd/main -- waterfall [trace_id] Render critical-path report & ASCII waterfall",
+    "  moon run cmd/main -- waterfall [--file <path>] [--json] [trace_id]",
   )
-  println("  moon run cmd/main -- help                 Show this usage guide")
+  println("")
+  println(
+    "Tip: For native local file I/O via moonbitlang/core/async/fs, use `moon run --target native cmd/cli -- ...`.",
+  )
+}
+
+///|
+priv struct CliFlags {
+  mut file_path : String?
+  mut json_mode : Bool
+  positionals : Array[String]
+}
+
+///|
+fn parse_flags(args : Array[String], start : Int32) -> CliFlags {
+  let flags : CliFlags = { file_path: None, json_mode: false, positionals: [], }
+  let mut i = start
+  while i < args.length() {
+    let a = args[i]
+    if a == "--json" {
+      flags.json_mode = true
+      i = i + 1
+    } else if a == "--file" || a == "-f" {
+      if i + 1 < args.length() {
+        flags.file_path = Some(args[i + 1])
+        i = i + 2
+      } else {
+        i = i + 1
+      }
+    } else {
+      flags.positionals.push(a)
+      i = i + 1
+    }
+  }
+  flags
+}
+
+///|
+fn load_store(file_path : String?) -> Result[@model.TraceStore, String] {
+  let payload = match file_path {
+    Some(path) =>
+      match read_text_file(path) {
+        Ok(content) => content
+        Err(msg) => return Err(msg)
+      }
+    None => @tql.extended_otlp_ndjson_dataset()
+  }
+  let parsed = Ok(@tql.parse_otlp_auto(payload)) catch {
+    err => Err(Show::to_string(err))
+  }
+  parsed
 }
 
 ///|
@@ -29,20 +83,18 @@ fn run_demo() -> Unit {
     "==========================================================================",
   )
   println(
-    " MoonTraceQL v0.1.0 — Pure-MoonBit OpenTelemetry TraceQL v2 Engine Demo",
+    " MoonTraceQL v0.2.0: Pure-MoonBit OpenTelemetry TraceQL v2 Engine Demo",
   )
   println(
     "==========================================================================",
   )
-  let store = @tql.parse_otlp_json(@tql.sample_otlp_dataset()) catch {
+  let store = @tql.parse_otlp_auto(@tql.extended_otlp_ndjson_dataset()) catch {
     err => {
       println("Failed to parse OTLP dataset: \{Show::to_string(err)}")
       return
     }
   }
-  println(
-    "Loaded OTLP/JSON store: \{store.trace_count()} traces, \{store.span_count()} spans\n",
-  )
+  println(@tql.render_store_stats(store))
 
   let showcase_queries : Array[(String, String)] = [
     (
@@ -53,21 +105,15 @@ fn run_demo() -> Unit {
       "{ resource.service.name = \"agent-orchestrator\" && span.gen_ai.usage.output_tokens > 800 } >> { span.gen_ai.tool.name =~ \"^sql_.*\" && status = error } | select(resource.service.name, span.gen_ai.tool.name, statusMessage)",
     ),
     (
-      "3. Negated Structural Health Check (Gateway traces with NO error descendants)",
+      "3. AI Agent N+1 Tool-Call Detection (Canary traces invoking >3 MCP calls)",
+      "{ resource.service.name = \"mcp-search-server\" } | count() >= 3 | select(span.gen_ai.tool.name, duration, status)",
+    ),
+    (
+      "4. Negated Structural Health Check (Gateway traces with NO error descendants)",
       "{ resource.service.name = \"api-gateway\" } !>> { status = error } | select(resource.service.name, span.http.status_code, duration)",
     ),
     (
-      "4. Event + Parent-Scope Correlation (Exception inside slow Stripe charge)",
-      "{ event:name = \"exception\" && parent.resource.service.name = \"api-gateway\" } | select(resource.service.name, event.exception.type, span.retries)",
-    ),
-    (
       "5. TraceQL Metrics: P95 Latency by Service", "{} | quantile_over_time(duration, 0.95) by (resource.service.name)",
-    ),
-    (
-      "6. TraceQL Metrics: Error Count by Service", "{ status = error } | count_over_time() by (resource.service.name)",
-    ),
-    (
-      "7. TraceQL Metrics: Payment Service Latency Histogram", "{ resource.service.name = \"payment-svc\" } | histogram_over_time(duration)",
     ),
   ]
 
@@ -84,7 +130,21 @@ fn run_demo() -> Unit {
     }
   }
 
-  println("--- 8. Static Linter Showcase (Detecting Anti-Patterns & Bugs) ---")
+  println("--- 6. Distributed Trace Latency Diff (Baseline vs Regressed) ---")
+  match
+    (store.get_trace("tr-checkout-200"), store.get_trace("tr-checkout-502")) {
+    (Some(base), Some(cand)) =>
+      println(@tql.render_trace_diff(@tql.diff_traces(base, cand)))
+    _ => ()
+  }
+  match
+    (store.get_trace("tr-agent-fast"), store.get_trace("tr-agent-n-plus-one")) {
+    (Some(base), Some(cand)) =>
+      println(@tql.render_trace_diff(@tql.diff_traces(base, cand)))
+    _ => ()
+  }
+
+  println("--- 7. Static Linter Showcase (Detecting Anti-Patterns & Bugs) ---")
   let messy_query = "{ .service.name =~ \".*\" } >> {} >> { duration > \"slow\" } | select(name, name)"
   println("Query: \{messy_query}")
   let lint_res = Ok(@tql.lint_query(messy_query)) catch {
@@ -99,7 +159,7 @@ fn run_demo() -> Unit {
   }
   println("")
 
-  println("--- 9. Critical-Path Bottleneck Analysis & ASCII Waterfall ---")
+  println("--- 8. Critical-Path Bottleneck Analysis & ASCII Waterfall ---")
   match store.get_trace("tr-checkout-502") {
     Some(tr) => {
       let cp = @tql.critical_path(tr)
@@ -108,35 +168,37 @@ fn run_demo() -> Unit {
     }
     None => ()
   }
-  println("")
-  match store.get_trace("tr-agent-guardrail") {
-    Some(tr) => {
-      let cp = @tql.critical_path(tr)
-      println(@tql.render_critical_path(cp))
-      println(
-        @tql.render_waterfall(tr, matched_span_ids=["ag-root", "ag-tool-1"]),
-      )
-    }
-    None => ()
-  }
+}
+
+///|
+fn is_known_subcommand(s : String) -> Bool {
+  s == "demo" ||
+  s == "stats" ||
+  s == "query" ||
+  s == "diff" ||
+  s == "lint" ||
+  s == "fmt" ||
+  s == "waterfall" ||
+  s == "help" ||
+  s == "--help" ||
+  s == "-h"
 }
 
 ///|
 fn main {
   let args = @env.args()
-  // Normalize CLI args across targets (some targets pass program name at index 0)
   let mut idx = 0
-  if args.length() > 0 {
-    let first = args[0]
-    if first != "demo" &&
-      first != "query" &&
-      first != "lint" &&
-      first != "fmt" &&
-      first != "waterfall" &&
-      first != "help" &&
-      first != "--help" &&
-      first != "-h" {
-      idx = 1
+  if args.length() > 0 && !is_known_subcommand(args[0]) {
+    idx = 1
+    // Node (`--target js`) passes `[node, script.js, subcommand, ...]`.
+    if args.length() > 1 &&
+      !is_known_subcommand(args[1]) &&
+      (
+        args[1].has_suffix(".js") ||
+        args[1].has_suffix(".mjs") ||
+        args[1].has_suffix(".cjs")
+      ) {
+      idx = 2
     }
   }
   if idx >= args.length() {
@@ -144,17 +206,28 @@ fn main {
     return
   }
   let cmd = args[idx]
+  let flags = parse_flags(args, idx + 1)
   match cmd {
     "demo" => run_demo()
     "help" | "--help" | "-h" => print_usage()
+    "stats" =>
+      match load_store(flags.file_path) {
+        Err(msg) => println("Error: \{msg}")
+        Ok(store) =>
+          if flags.json_mode {
+            println(@tql.store_stats_to_json(store).stringify())
+          } else {
+            println(@tql.render_store_stats(store))
+          }
+      }
     "fmt" => {
-      if idx + 1 >= args.length() {
+      if flags.positionals.length() == 0 {
         println(
           "Missing query argument. Example: moon run cmd/main -- fmt '{ status = error }'",
         )
         return
       }
-      let q = args[idx + 1]
+      let q = flags.positionals[0]
       let formatted = Ok(@tql.format_query(q)) catch {
         e => Err(Show::to_string(e))
       }
@@ -164,17 +237,19 @@ fn main {
       }
     }
     "lint" => {
-      if idx + 1 >= args.length() {
+      if flags.positionals.length() == 0 {
         println(
           "Missing query argument. Example: moon run cmd/main -- lint '{ .service.name =~ \".*\" }'",
         )
         return
       }
-      let q = args[idx + 1]
+      let q = flags.positionals[0]
       let diags = Ok(@tql.lint_query(q)) catch { e => Err(Show::to_string(e)) }
       match diags {
         Ok(list) =>
-          if list.length() == 0 {
+          if flags.json_mode {
+            println(@tql.diagnostics_to_json(list).stringify())
+          } else if list.length() == 0 {
             println("OK: 0 diagnostics found.")
           } else {
             for i = 0; i < list.length(); i = i + 1 {
@@ -185,16 +260,17 @@ fn main {
       }
     }
     "query" => {
-      if idx + 1 >= args.length() {
+      if flags.positionals.length() == 0 {
         println(
           "Missing query argument. Example: moon run cmd/main -- query '{ status = error }'",
         )
         return
       }
-      let q = args[idx + 1]
-      let store = @tql.parse_otlp_json(@tql.sample_otlp_dataset()) catch {
-        err => {
-          println(Show::to_string(err))
+      let q = flags.positionals[0]
+      let store = match load_store(flags.file_path) {
+        Ok(s) => s
+        Err(msg) => {
+          println("Error: \{msg}")
           return
         }
       }
@@ -207,9 +283,13 @@ fn main {
       match diags {
         Some(list) =>
           if @linter.has_errors(list) {
-            println("Static lint errors:")
-            for i = 0; i < list.length(); i = i + 1 {
-              println("  \{Show::to_string(list[i])}")
+            if flags.json_mode {
+              println(@tql.diagnostics_to_json(list).stringify())
+            } else {
+              println("Static lint errors:")
+              for i = 0; i < list.length(); i = i + 1 {
+                println("  \{Show::to_string(list[i])}")
+              }
             }
             return
           }
@@ -219,27 +299,67 @@ fn main {
         err => Err(Show::to_string(err))
       }
       match res {
-        Ok(out) => println(@tql.render_eval_output(out))
+        Ok(out) =>
+          if flags.json_mode {
+            println(@tql.eval_output_to_json(out).stringify())
+          } else {
+            println(@tql.render_eval_output(out))
+          }
         Err(msg) => println(msg)
       }
     }
-    "waterfall" => {
-      let store = @tql.parse_otlp_json(@tql.sample_otlp_dataset()) catch {
-        err => {
-          println(Show::to_string(err))
+    "diff" => {
+      if flags.positionals.length() < 2 {
+        println(
+          "Usage: moon run cmd/main -- diff [--file <path>] [--json] <baseline_trace_id> <candidate_trace_id>",
+        )
+        return
+      }
+      let store = match load_store(flags.file_path) {
+        Ok(s) => s
+        Err(msg) => {
+          println("Error: \{msg}")
           return
         }
       }
-      let target_id = if idx + 1 < args.length() {
-        args[idx + 1]
+      let base_id = flags.positionals[0]
+      let cand_id = flags.positionals[1]
+      match (store.get_trace(base_id), store.get_trace(cand_id)) {
+        (Some(base), Some(cand)) => {
+          let report = @tql.diff_traces(base, cand)
+          if flags.json_mode {
+            println(@tql.trace_diff_to_json(report).stringify())
+          } else {
+            println(@tql.render_trace_diff(report))
+          }
+        }
+        (None, _) => println("Baseline trace `\{base_id}` not found.")
+        (_, None) => println("Candidate trace `\{cand_id}` not found.")
+      }
+    }
+    "waterfall" => {
+      let store = match load_store(flags.file_path) {
+        Ok(s) => s
+        Err(msg) => {
+          println("Error: \{msg}")
+          return
+        }
+      }
+      let target_id = if flags.positionals.length() > 0 {
+        flags.positionals[0]
+      } else if store.traces.length() > 0 {
+        store.traces[0].trace_id
       } else {
         "tr-checkout-502"
       }
       match store.get_trace(target_id) {
-        Some(tr) => {
-          println(@tql.render_critical_path(@tql.critical_path(tr)))
-          println(@tql.render_waterfall(tr))
-        }
+        Some(tr) =>
+          if flags.json_mode {
+            println(@tql.trace_waterfall_to_json(tr).stringify())
+          } else {
+            println(@tql.render_critical_path(@tql.critical_path(tr)))
+            println(@tql.render_waterfall(tr))
+          }
         None => {
           println("Trace `\{target_id}` not found. Available traces:")
           for i = 0; i < store.traces.length(); i = i + 1 {

@@ -1,0 +1,254 @@
+///|
+fn print_cli_usage() -> Unit {
+  println("MoonTraceQL Native/WASM File CLI (stdlib moonbitlang/core/async/fs)")
+  println("")
+  println("Usage:")
+  println(
+    "  moon run --target native cmd/cli -- stats [--file <otlp.json|otlp.ndjson>] [--json]",
+  )
+  println(
+    "  moon run --target native cmd/cli -- query [--file <path>] [--json] '<traceql>'",
+  )
+  println(
+    "  moon run --target native cmd/cli -- diff [--file <path>] [--json] <baseline_id> <candidate_id>",
+  )
+  println(
+    "  moon run --target native cmd/cli -- waterfall [--file <path>] [--json] [trace_id]",
+  )
+  println("  moon run --target native cmd/cli -- lint [--json] '<traceql>'")
+  println("  moon run --target native cmd/cli -- fmt '<traceql>'")
+}
+
+///|
+priv struct NativeFlags {
+  mut file_path : String?
+  mut json_mode : Bool
+  positionals : Array[String]
+}
+
+///|
+fn parse_native_flags(args : Array[String], start : Int32) -> NativeFlags {
+  let flags : NativeFlags = {
+    file_path: None,
+    json_mode: false,
+    positionals: [],
+  }
+  let mut i = start
+  while i < args.length() {
+    let a = args[i]
+    if a == "--json" {
+      flags.json_mode = true
+      i = i + 1
+    } else if a == "--file" || a == "-f" {
+      if i + 1 < args.length() {
+        flags.file_path = Some(args[i + 1])
+        i = i + 2
+      } else {
+        i = i + 1
+      }
+    } else {
+      flags.positionals.push(a)
+      i = i + 1
+    }
+  }
+  flags
+}
+
+///|
+async fn load_store_async(
+  file_path : String?,
+) -> Result[@model.TraceStore, String] {
+  let payload = match file_path {
+    Some(path) => {
+      let text = @fs.read_text(path) catch {
+        err => return Err("Failed to read `\{path}`: \{err}")
+      }
+      text
+    }
+    None => @tql.extended_otlp_ndjson_dataset()
+  }
+  let parsed = Ok(@tql.parse_otlp_auto(payload)) catch {
+    err => Err(Show::to_string(err))
+  }
+  parsed
+}
+
+///|
+async fn main {
+  let args = @env.args()
+  let mut idx = 0
+  if args.length() > 0 {
+    let first = args[0]
+    if first != "stats" &&
+      first != "query" &&
+      first != "diff" &&
+      first != "lint" &&
+      first != "fmt" &&
+      first != "waterfall" &&
+      first != "help" &&
+      first != "--help" &&
+      first != "-h" {
+      idx = 1
+    }
+  }
+  if idx >= args.length() {
+    print_cli_usage()
+    return
+  }
+  let cmd = args[idx]
+  let flags = parse_native_flags(args, idx + 1)
+  match cmd {
+    "help" | "--help" | "-h" => print_cli_usage()
+    "stats" =>
+      match load_store_async(flags.file_path) {
+        Err(msg) => println("Error: \{msg}")
+        Ok(store) =>
+          if flags.json_mode {
+            println(@tql.store_stats_to_json(store).stringify())
+          } else {
+            println(@tql.render_store_stats(store))
+          }
+      }
+    "fmt" => {
+      if flags.positionals.length() == 0 {
+        println("Missing query argument.")
+        return
+      }
+      let formatted = Ok(@tql.format_query(flags.positionals[0])) catch {
+        e => Err(Show::to_string(e))
+      }
+      match formatted {
+        Ok(s) => println(s)
+        Err(msg) => println(msg)
+      }
+    }
+    "lint" => {
+      if flags.positionals.length() == 0 {
+        println("Missing query argument.")
+        return
+      }
+      let diags = Ok(@tql.lint_query(flags.positionals[0])) catch {
+        e => Err(Show::to_string(e))
+      }
+      match diags {
+        Ok(list) =>
+          if flags.json_mode {
+            println(@tql.diagnostics_to_json(list).stringify())
+          } else if list.length() == 0 {
+            println("OK: 0 diagnostics found.")
+          } else {
+            for i = 0; i < list.length(); i = i + 1 {
+              println(Show::to_string(list[i]))
+            }
+          }
+        Err(msg) => println(msg)
+      }
+    }
+    "query" => {
+      if flags.positionals.length() == 0 {
+        println("Missing query argument.")
+        return
+      }
+      let q = flags.positionals[0]
+      let store = match load_store_async(flags.file_path) {
+        Ok(s) => s
+        Err(msg) => {
+          println("Error: \{msg}")
+          return
+        }
+      }
+      let diags : Array[@linter.Diagnostic]? = Some(@tql.lint_query(q)) catch {
+        err => {
+          println(Show::to_string(err))
+          return
+        }
+      }
+      match diags {
+        Some(list) =>
+          if @linter.has_errors(list) {
+            if flags.json_mode {
+              println(@tql.diagnostics_to_json(list).stringify())
+            } else {
+              println("Static lint errors:")
+              for i = 0; i < list.length(); i = i + 1 {
+                println("  \{Show::to_string(list[i])}")
+              }
+            }
+            return
+          }
+        None => ()
+      }
+      let res = Ok(@tql.execute(store, q)) catch {
+        err => Err(Show::to_string(err))
+      }
+      match res {
+        Ok(out) =>
+          if flags.json_mode {
+            println(@tql.eval_output_to_json(out).stringify())
+          } else {
+            println(@tql.render_eval_output(out))
+          }
+        Err(msg) => println(msg)
+      }
+    }
+    "diff" => {
+      if flags.positionals.length() < 2 {
+        println(
+          "Usage: diff [--file <path>] [--json] <baseline_trace_id> <candidate_trace_id>",
+        )
+        return
+      }
+      let store = match load_store_async(flags.file_path) {
+        Ok(s) => s
+        Err(msg) => {
+          println("Error: \{msg}")
+          return
+        }
+      }
+      let base_id = flags.positionals[0]
+      let cand_id = flags.positionals[1]
+      match (store.get_trace(base_id), store.get_trace(cand_id)) {
+        (Some(base), Some(cand)) => {
+          let report = @tql.diff_traces(base, cand)
+          if flags.json_mode {
+            println(@tql.trace_diff_to_json(report).stringify())
+          } else {
+            println(@tql.render_trace_diff(report))
+          }
+        }
+        (None, _) => println("Baseline trace `\{base_id}` not found.")
+        (_, None) => println("Candidate trace `\{cand_id}` not found.")
+      }
+    }
+    "waterfall" => {
+      let store = match load_store_async(flags.file_path) {
+        Ok(s) => s
+        Err(msg) => {
+          println("Error: \{msg}")
+          return
+        }
+      }
+      let target_id = if flags.positionals.length() > 0 {
+        flags.positionals[0]
+      } else if store.traces.length() > 0 {
+        store.traces[0].trace_id
+      } else {
+        "tr-checkout-502"
+      }
+      match store.get_trace(target_id) {
+        Some(tr) =>
+          if flags.json_mode {
+            println(@tql.trace_waterfall_to_json(tr).stringify())
+          } else {
+            println(@tql.render_critical_path(@tql.critical_path(tr)))
+            println(@tql.render_waterfall(tr))
+          }
+        None => println("Trace `\{target_id}` not found.")
+      }
+    }
+    other => {
+      println("Unknown subcommand: \{other}")
+      print_cli_usage()
+    }
+  }
+}

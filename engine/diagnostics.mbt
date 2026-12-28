@@ -80,10 +80,11 @@ pub fn compute_critical_path(trace : @model.Trace) -> CriticalPathReport {
     add_self_time(idx, 0L)
     let mut cursor = eff_end
     let children = sp.children
-    // Repeatedly select the child finishing latest before `cursor` (blocking parent).
+    // Repeatedly select the child active latest before `cursor` (blocking parent).
     while cursor > eff_start {
       let mut best_child = -1
       let mut best_end = eff_start
+      let mut best_start = cursor
       for i = 0; i < children.length(); i = i + 1 {
         let cidx = children[i]
         let csp = trace.spans[cidx]
@@ -97,12 +98,11 @@ pub fn compute_critical_path(trace : @model.Trace) -> CriticalPathReport {
         } else {
           csp.end_time_unix_nano
         }
-        if c_end > c_start &&
-          c_end > best_end &&
-          csp.start_time_unix_nano < cursor {
-          // Only consider children that finished on or before current cursor or overlap tightly
-          if csp.end_time_unix_nano <= cursor || best_child == -1 {
+        if c_end > c_start && csp.start_time_unix_nano < cursor {
+          if c_end > best_end ||
+            (c_end == best_end && (best_child == -1 || c_start < best_start)) {
             best_end = c_end
+            best_start = c_start
             best_child = cidx
           }
         }
@@ -252,8 +252,11 @@ pub fn render_waterfall(
   buf.write_string(pad_left("Duration", dur_col))
   buf.write_string(" | ")
   let half = bar_width / 2
+  let mid_width = bar_width - half - total_str.length()
   buf.write_string(pad_right("0ms", half))
-  buf.write_string(pad_right(ruler_mid, bar_width - half - total_str.length()))
+  if mid_width > 0 {
+    buf.write_string(pad_right(ruler_mid, mid_width))
+  }
   buf.write_string(total_str)
   buf.write_char('\n')
   buf.write_string(String::make(label_col + dur_col + bar_width + 7, '-'))

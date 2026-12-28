@@ -45,6 +45,22 @@ pub fn parse_otlp_json(
 }
 
 ///|
+/// Parses newline-delimited OpenTelemetry OTLP JSON (Collector file exporter format).
+pub fn parse_otlp_ndjson(
+  ndjson_text : String,
+) -> @model.TraceStore raise @model.OtlpParseError {
+  @model.parse_otlp_ndjson(ndjson_text)
+}
+
+///|
+/// Auto-detects and parses OTLP JSON, OTLP batch arrays, or OTLP NDJSON.
+pub fn parse_otlp_auto(
+  payload : String,
+) -> @model.TraceStore raise @model.OtlpParseError {
+  @model.parse_otlp_auto(payload)
+}
+
+///|
 /// Compiles and executes a TraceQL v2 query string against an existing `TraceStore`.
 pub fn execute(
   store : @model.TraceStore,
@@ -72,6 +88,21 @@ pub fn query_otlp(
 /// Computes the wall-clock critical path and per-service self-time breakdown for a trace.
 pub fn critical_path(trace : @model.Trace) -> @engine.CriticalPathReport {
   @engine.compute_critical_path(trace)
+}
+
+///|
+/// Compares two traces to surface critical-path shifts, latency regressions, and N+1 call loops.
+pub fn diff_traces(
+  baseline : @model.Trace,
+  candidate : @model.Trace,
+) -> @engine.TraceDiffReport {
+  @engine.diff_traces(baseline, candidate)
+}
+
+///|
+/// Formats a `TraceDiffReport` into a readable terminal regression summary.
+pub fn render_trace_diff(report : @engine.TraceDiffReport) -> String {
+  @engine.render_trace_diff(report)
 }
 
 ///|

@@ -2,6 +2,14 @@ import {
   "moonbitlang/core/env",
   "baijl9924/moontraceql" @tql,
   "baijl9924/moontraceql/linter",
+  "baijl9924/moontraceql/model",
 }
 
 pkgtype(kind: "executable")
+
+options(
+  targets: {
+    "io_js.mbt": [ "js" ],
+    "io_other.mbt": [ "wasm", "wasm-gc", "native", "llvm" ],
+  },
+)

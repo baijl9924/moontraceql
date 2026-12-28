@@ -399,15 +399,25 @@ pub fn Trace::from_spans(trace_id : String, raw_spans : Array[Span]) -> Trace {
       instrumentation_attrs: s.instrumentation_attrs,
       events: s.events,
       links: s.links,
-      index: i,
+      index: 0,
       parent_index: -1,
       children: [],
       depth: 0,
       nested_set_left: 0,
       nested_set_right: 0,
     }
-    span_id_to_index[copy.span_id] = i
-    spans.push(copy)
+    match span_id_to_index.get(copy.span_id) {
+      Some(existing_idx) => {
+        copy.index = existing_idx
+        spans[existing_idx] = copy
+      }
+      None => {
+        let next_idx = spans.length()
+        copy.index = next_idx
+        span_id_to_index[copy.span_id] = next_idx
+        spans.push(copy)
+      }
+    }
   }
 
   // Link parents and children
