@@ -86,13 +86,14 @@ test "tokenize unicode microsecond unit and multi-unit compound duration" {
 }
 
 ///|
-test "tokenize string escapes, boolean/nil keywords, and == synonym" {
-  let toks = @lexer.tokenize("\"a\\nb\\t\\\"c\\\\\" true false nil ==")
+test "tokenize string escapes, boolean/nil keywords, and Prometheus duration units" {
+  let toks = @lexer.tokenize("\"a\\nb\\t\\\"c\\\\\" true false nil 1d 2w")
   assert_eq(toks[0].kind, StringLit("a\nb\t\"c\\"))
   assert_eq(toks[1].kind, BoolLit(true))
   assert_eq(toks[2].kind, BoolLit(false))
   assert_eq(toks[3].kind, NilLit)
-  assert_eq(toks[4].kind, Eq)
+  assert_eq(toks[4].kind, DurationLit(86_400_000_000_000L))
+  assert_eq(toks[5].kind, DurationLit(1_209_600_000_000_000L))
 }
 
 ///|

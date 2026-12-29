@@ -70,6 +70,7 @@ pub(all) struct Span {
   mut depth : Int32
   mut nested_set_left : Int32
   mut nested_set_right : Int32
+  mut nested_set_parent : Int32
 }
 pub fn Span::duration_ns(Self) -> Int64
 pub fn Span::is_ancestor_of(Self, Self) -> Bool

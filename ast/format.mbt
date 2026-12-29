@@ -7,12 +7,14 @@ pub fn format_intrinsic(intr : Intrinsic) -> String {
     StatusMessage => "statusMessage"
     Kind => "kind"
     SpanId => "span:id"
+    ParentId => "span:parentID"
     TraceId => "trace:id"
     RootName => "rootName"
     RootServiceName => "rootServiceName"
     TraceDuration => "traceDuration"
     NestedSetLeft => "nestedSetLeft"
     NestedSetRight => "nestedSetRight"
+    NestedSetParent => "nestedSetParent"
     ChildCount => "childCount"
     Parent => "parent"
     EventName => "event:name"
@@ -257,6 +259,75 @@ pub fn format_field_expr(expr : FieldExpr) -> String {
 }
 
 ///|
+fn format_aggregate_call(func : AggregateFunc, expr_opt : FieldExpr?) -> String {
+  let fname = match func {
+    Count => "count"
+    Avg => "avg"
+    Min => "min"
+    Max => "max"
+    Sum => "sum"
+  }
+  match expr_opt {
+    Some(e) => "\{fname}(\{format_field_expr(e)})"
+    None => "\{fname}()"
+  }
+}
+
+///|
+fn format_pipeline_stages(stages : Array[PipelineStage]) -> String {
+  let buf = StringBuilder()
+  for i = 0; i < stages.length(); i = i + 1 {
+    if i > 0 {
+      buf.write_string(" | ")
+    }
+    buf.write_string(format_stage(stages[i]))
+  }
+  buf.to_string()
+}
+
+///|
+fn format_scalar_prec(expr : ScalarExpr, parent_prec : Int32) -> String {
+  match expr {
+    ScalarLiteral(v) => format_literal(v)
+    AggregateExpr(func, expr_opt) => format_aggregate_call(func, expr_opt)
+    ScalarPipeline(stages, func, expr_opt, _) => {
+      let prefix = format_pipeline_stages(stages)
+      let agg = format_aggregate_call(func, expr_opt)
+      if prefix.is_empty() {
+        "(\{agg})"
+      } else {
+        "(\{prefix} | \{agg})"
+      }
+    }
+    ScalarBinary(op, lhs, rhs) => {
+      let prec = field_op_prec(op)
+      let left_prec = match op {
+        Pow => prec + 1
+        _ => prec
+      }
+      let right_prec = match op {
+        Pow => prec
+        _ => prec + 1
+      }
+      let left_s = format_scalar_prec(lhs, left_prec)
+      let right_s = format_scalar_prec(rhs, right_prec)
+      let combined = "\{left_s} \{format_binary_op(op)} \{right_s}"
+      if prec < parent_prec {
+        "(\{combined})"
+      } else {
+        combined
+      }
+    }
+  }
+}
+
+///|
+/// Pretty-prints a scalar expression.
+pub fn format_scalar_expr(expr : ScalarExpr) -> String {
+  format_scalar_prec(expr, 0)
+}
+
+///|
 fn spanset_op_prec(op : StructuralOp) -> Int32 {
   match op {
     Or => 1
@@ -270,6 +341,7 @@ fn format_spanset_prec(expr : SpansetExpr, parent_prec : Int32) -> String {
   match expr {
     Selector(Empty, _) => "{}"
     Selector(inner, _) => "{ \{format_field_expr(inner)} }"
+    PipelineExpr(stages, _) => "(\{format_pipeline_stages(stages)})"
     BinarySpanset(op, lhs, rhs, _) => {
       let prec = spanset_op_prec(op)
       let left_s = format_spanset_prec(lhs, prec)
@@ -306,23 +378,12 @@ fn format_attr_list(attrs : Array[AttributeRef]) -> String {
 /// Pretty-prints a single pipeline stage.
 pub fn format_stage(stage : PipelineStage) -> String {
   match stage {
+    SpansetStage(expr, _) => format_spanset(expr)
     Select(attrs, _) => "select(\{format_attr_list(attrs)})"
     Coalesce(_) => "coalesce()"
-    By(attr, _) => "by(\{format_attr_ref(attr)})"
-    AggregateFilter(func, attr, op, val, _) => {
-      let fname = match func {
-        Count => "count"
-        Avg => "avg"
-        Min => "min"
-        Max => "max"
-        Sum => "sum"
-      }
-      let arg = match attr {
-        Some(a) => format_attr_ref(a)
-        None => ""
-      }
-      "\{fname}(\{arg}) \{format_binary_op(op)} \{format_literal(val)}"
-    }
+    By(expr, _) => "by(\{format_field_expr(expr)})"
+    ScalarFilter(op, lhs, rhs, _) =>
+      "\{format_scalar_expr(lhs)} \{format_binary_op(op)} \{format_scalar_expr(rhs)}"
     MetricsOp(func, attr, group_by, _) => {
       let call = match func {
         Rate => "rate()"
@@ -343,6 +404,19 @@ pub fn format_stage(stage : PipelineStage) -> String {
         }
         HistogramOverTime =>
           "histogram_over_time(\{format_attr_ref(attr.unwrap())})"
+        Compare(filter_expr, top_n, start_ns, end_ns) => {
+          let sel = match filter_expr {
+            Empty => "{}"
+            _ => "{ \{format_field_expr(filter_expr)} }"
+          }
+          if start_ns != 0L || end_ns != 0L {
+            "compare(\{sel}, \{top_n}, \{start_ns}, \{end_ns})"
+          } else if top_n != 10 {
+            "compare(\{sel}, \{top_n})"
+          } else {
+            "compare(\{sel})"
+          }
+        }
       }
       if group_by.length() > 0 {
         "\{call} by (\{format_attr_list(group_by)})"
@@ -350,17 +424,44 @@ pub fn format_stage(stage : PipelineStage) -> String {
         call
       }
     }
+    MetricsSecondStage(op, limit, _) =>
+      match op {
+        TopK => "topk(\{limit})"
+        BottomK => "bottomk(\{limit})"
+      }
   }
+}
+
+///|
+fn format_hints(hints : Array[QueryHint]) -> String {
+  if hints.length() == 0 {
+    return ""
+  }
+  let buf = StringBuilder()
+  buf.write_string(" with (")
+  for i = 0; i < hints.length(); i = i + 1 {
+    if i > 0 {
+      buf.write_string(", ")
+    }
+    buf.write_string("\{hints[i].name} = \{format_literal(hints[i].value)}")
+  }
+  buf.write_char(')')
+  buf.to_string()
 }
 
 ///|
 /// Pretty-prints a complete TraceQL v2 query in canonical formatting.
 pub fn format_query(query : Query) -> String {
   let buf = StringBuilder()
-  buf.write_string(format_spanset(query.spanset))
-  for i = 0; i < query.pipeline.length(); i = i + 1 {
-    buf.write_string(" | ")
-    buf.write_string(format_stage(query.pipeline[i]))
+  if query.has_implicit_root {
+    buf.write_string(format_pipeline_stages(query.pipeline))
+  } else {
+    buf.write_string(format_spanset(query.spanset))
+    for i = 0; i < query.pipeline.length(); i = i + 1 {
+      buf.write_string(" | ")
+      buf.write_string(format_stage(query.pipeline[i]))
+    }
   }
+  buf.write_string(format_hints(query.hints))
   buf.to_string()
 }
