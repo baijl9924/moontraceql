@@ -302,4 +302,55 @@ check("string comparison uses lexicographical order rather than shortlex", () =>
   assert.deepEqual(r.result.traces[0].matched_span_ids, ["s1"]);
 });
 
+// 16. Tempo v2.9.5 spanset && / || / by / coalesce, arrayValue matching, topk/bottomk, compare, and with(...) hints
+check("Tempo v2.9.5 spanset &&, arrayValue, nestedSetParent, topk/bottomk, compare, and with hints", () => {
+  // Unified spanset model: ({a} && {b}) || {c} | count() = 3
+  const unified = JSON.parse(
+    eng.analyze_query_json(
+      ds,
+      '({ span:id = "gw-01" } && { span:id = "pay-01" }) || { span:id = "db-01" } | count() = 3',
+    ),
+  );
+  assert.equal(unified.ok, true);
+  assert.equal(unified.result.matched_count, 1);
+  assert.deepEqual(unified.result.traces[0].matched_span_ids, ["gw-01", "pay-01", "db-01"]);
+
+  // Root spans via nestedSetParent < 0 and descending sort via with (most_recent = true)
+  const roots = JSON.parse(
+    eng.analyze_query_json(ds, "{ nestedSetParent < 0 } with (most_recent = true)"),
+  );
+  assert.equal(roots.ok, true);
+  assert.equal(roots.result.matched_count, 5);
+
+  // OTLP arrayValue element matching (forward & symmetric) on strict Collector fixture
+  const arrFwd = JSON.parse(
+    eng.analyze_query_with_mode_json(strictJson, '{ resource.cloud.regions = "cn-shenzhen" }', true),
+  );
+  assert.equal(arrFwd.ok, true);
+  assert.equal(arrFwd.result.matched_count, 1);
+
+  const arrSym = JSON.parse(
+    eng.analyze_query_with_mode_json(strictJson, '{ "ap-.*" =~ resource.cloud.regions }', true),
+  );
+  assert.equal(arrSym.ok, true);
+  assert.equal(arrSym.result.matched_count, 1);
+
+  // Metrics topk(2) with exemplars hint
+  const top2 = JSON.parse(
+    eng.analyze_query_json(
+      ds,
+      "{} | count_over_time() by (resource.service.name) | topk(2) with (exemplars = true)",
+    ),
+  );
+  assert.equal(top2.ok, true);
+  assert.equal(top2.result.series.length, 2);
+  assert.ok(top2.result.series[0].exemplars.length >= 1);
+
+  // Metrics compare({ status = error }, 3)
+  const cmp = JSON.parse(eng.analyze_query_json(ds, "{} | compare({ status = error }, 3)"));
+  assert.equal(cmp.ok, true);
+  assert.equal(cmp.result.metric_name, "compare");
+  assert.ok(cmp.result.series.length > 0);
+});
+
 console.log(`CONFORMANCE_ESM_PASS (${passed}/${passed} checks)`);

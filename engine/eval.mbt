@@ -52,6 +52,16 @@ pub(all) struct HistogramBucket {
 }
 
 ///|
+/// A representative span exemplar attached when `with (exemplars = true)` is active.
+#derive(Eq, Debug)
+pub(all) struct MetricExemplar {
+  trace_id : String
+  span_id : String
+  timestamp_ns : Int64
+  value : Double?
+}
+
+///|
 /// A single grouped snapshot metric series produced by a TraceQL Metrics query.
 /// `value` is `None` when no matched spans had a numeric value for the target attribute.
 #derive(Eq, Debug)
@@ -64,10 +74,11 @@ pub(all) struct MetricSeries {
   matched_span_count : Int32
   formatted_value : String
   buckets : Array[HistogramBucket]
+  exemplars : Array[MetricExemplar]
 }
 
 ///|
-/// Output of a TraceQL Metrics query (`rate()`, `quantile_over_time()`, etc.).
+/// Output of a TraceQL Metrics query (`rate()`, `quantile_over_time()`, `compare()`, etc.).
 #derive(Eq, Debug)
 pub(all) struct MetricsResult {
   metric_name : String
@@ -82,6 +93,96 @@ pub(all) struct MetricsResult {
 pub(all) enum EvalOutput {
   TraceResults(Array[MatchedTrace])
   MetricResults(MetricsResult)
+}
+
+///|
+/// First-class evaluation spanset matching Grafana Tempo 2.9.x `[]*Spanset` semantics.
+priv struct EvalSpanset {
+  spans : Array[Int32]
+  attrs : Array[(String, @model.AttrValue)]
+}
+
+///|
+/// Parsed query execution hints from trailing `with (...)` clauses.
+priv struct HintConfig {
+  most_recent : Bool
+  exemplars : Bool
+  trace_sample : Double?
+  span_sample : Double?
+}
+
+///|
+fn extract_hints(hints : Array[@ast.QueryHint]) -> HintConfig {
+  let mut most_recent = false
+  let mut exemplars = false
+  let mut trace_sample : Double? = None
+  let mut span_sample : Double? = None
+  for i = 0; i < hints.length(); i = i + 1 {
+    let h = hints[i]
+    match h.name {
+      "most_recent" =>
+        match h.value {
+          Bool(b) => most_recent = b
+          _ => ()
+        }
+      "exemplars" =>
+        match h.value {
+          Bool(b) => exemplars = b
+          Int(n) => exemplars = n > 0L
+          _ => ()
+        }
+      "sample" | "trace_sample" =>
+        match h.value {
+          Float(f) if f > 0.0 && f <= 1.0 => trace_sample = Some(f)
+          Int(n) if n == 1L => trace_sample = Some(1.0)
+          _ => ()
+        }
+      "span_sample" =>
+        match h.value {
+          Float(f) if f > 0.0 && f <= 1.0 => span_sample = Some(f)
+          Int(n) if n == 1L => span_sample = Some(1.0)
+          _ => ()
+        }
+      _ => ()
+    }
+  }
+  { most_recent, exemplars, trace_sample, span_sample, }
+}
+
+///|
+/// Deterministic FNV-1a hash mapped to [0.0, 1.0) for reproducible query hint sampling.
+fn deterministic_unit_hash(key : String) -> Double {
+  let mut h : UInt64 = 14695981039346656037UL
+  let chars = key.to_array()
+  for i = 0; i < chars.length(); i = i + 1 {
+    h = h ^ chars[i].to_int().to_uint64()
+    h = h * 1099511628211UL
+  }
+  (h % 1_000_000UL).to_double() / 1_000_000.0
+}
+
+///|
+fn should_keep_sample(key : String, rate : Double?) -> Bool {
+  match rate {
+    None => true
+    Some(r) if r >= 1.0 => true
+    Some(r) if r <= 0.0 => false
+    Some(r) => deterministic_unit_hash(key) < r
+  }
+}
+
+///|
+fn hint_metric_multiplier(cfg : HintConfig) -> Double {
+  let mut mult = 1.0
+  match cfg.trace_sample {
+    Some(r) if r > 0.0 && r < 1.0 => mult = mult / r
+    _ => ()
+  }
+  match cfg.span_sample {
+    Some(r) if r > 0.0 && r < 1.0 => mult = mult / r
+    _ => ()
+  }
+  mult
 }
 
 ///|
@@ -103,12 +204,14 @@ pub fn resolve_intrinsic(
       }
     Kind => Kind(span.kind)
     SpanId => Str(span.span_id)
+    ParentId => Str(span.parent_span_id)
     TraceId => Str(trace.trace_id)
     RootName => Str(trace.root_name)
     RootServiceName => Str(trace.root_service_name)
     TraceDuration => Duration(trace.trace_duration_ns)
     NestedSetLeft => Int(span.nested_set_left.to_int64())
     NestedSetRight => Int(span.nested_set_right.to_int64())
+    NestedSetParent => Int(span.nested_set_parent.to_int64())
     ChildCount => Int(span.children.length().to_int64())
     Parent => if span.parent_index < 0 { Nil } else { Str(span.parent_span_id) }
     InstrumentationName =>
@@ -320,6 +423,17 @@ fn is_truthy(v : @model.AttrValue) -> Bool {
 }
 
 ///|
+fn flip_cmp_op(op : @ast.BinaryOp) -> @ast.BinaryOp {
+  match op {
+    Lt => Gt
+    LtEq => GtEq
+    Gt => Lt
+    GtEq => LtEq
+    other => other
+  }
+}
+
+///|
 fn values_equal(a : @model.AttrValue, b : @model.AttrValue) -> Bool {
   match (a, b) {
     (Nil, Nil) => true
@@ -333,6 +447,10 @@ fn values_equal(a : @model.AttrValue, b : @model.AttrValue) -> Bool {
     (Float(x), Float(y)) => x == y
     (Int(x), Float(y)) => x.to_double() == y
     (Float(x), Int(y)) => x == y.to_double()
+    (Duration(x), Int(y)) => x == y
+    (Int(x), Duration(y)) => x == y
+    (Duration(x), Float(y)) => x.to_double() == y
+    (Float(x), Duration(y)) => x == y.to_double()
     (Status(x), Str(y)) => x.to_string() == y.to_lower()
     (Str(x), Status(y)) => x.to_lower() == y.to_string()
     (Kind(x), Str(y)) => x.to_string() == y.to_lower()
@@ -351,13 +469,35 @@ fn compare_values(
   b : @model.AttrValue,
   regex_cache : Map[String, @regex.Regex],
 ) -> Bool raise EvalError {
+  // Tempo 2.9.x symmetric OTLP array element matching:
+  // matches when ANY element of the array satisfies the boolean operator.
+  match (a, b) {
+    (Array(elems), other) if !(other is Array(_)) && !(other is Nil) => {
+      for i = 0; i < elems.length(); i = i + 1 {
+        if compare_values(op, elems[i], other, regex_cache) {
+          return true
+        }
+      }
+      return false
+    }
+    (other, Array(elems)) if !(other is Array(_)) && !(other is Nil) => {
+      let flipped = flip_cmp_op(op)
+      for i = 0; i < elems.length(); i = i + 1 {
+        if compare_values(flipped, elems[i], other, regex_cache) {
+          return true
+        }
+      }
+      return false
+    }
+    _ => ()
+  }
   match op {
     Eq => values_equal(a, b)
     NotEq => !values_equal(a, b)
     RegexEq => match_regex_val(a, b, regex_cache)
     NotRegexEq =>
-      match a {
-        Nil => false
+      match (a, b) {
+        (Nil, _) | (_, Nil) => false
         _ => !match_regex_val(a, b, regex_cache)
       }
     Lt | LtEq | Gt | GtEq =>
@@ -439,6 +579,7 @@ fn match_regex_val(
   }
   let pat = match rhs {
     Str(s) => s
+    Nil => return false
     _ => raise RuntimeError("Regex right-hand side must evaluate to a string")
   }
   let re = match regex_cache.get(pat) {
@@ -460,20 +601,39 @@ fn eval_arith(
   op : @ast.BinaryOp,
   a : @model.AttrValue,
   b : @model.AttrValue,
-) -> @model.AttrValue {
+) -> @model.AttrValue raise EvalError {
+  match (a, b) {
+    (Array(_), _) | (_, Array(_)) =>
+      raise InvalidQuery(
+        "Arithmetic operators are not supported on array attributes",
+      )
+    _ => ()
+  }
   match (a, b) {
     (Duration(x), Duration(y)) =>
       match op {
         Add => Duration(x + y)
         Sub => Duration(x - y)
+        Mul => Duration(x * y)
         Div => if y == 0L { Nil } else { Float(x.to_double() / y.to_double()) }
         Mod => if y == 0L { Nil } else { Duration(x % y) }
         _ => Nil
       }
     (Duration(x), Int(y)) =>
       match op {
+        Add => Duration(x + y)
+        Sub => Duration(x - y)
         Mul => Duration(x * y)
         Div => if y == 0L { Nil } else { Duration(x / y) }
+        Mod => if y == 0L { Nil } else { Duration(x % y) }
+        _ => Nil
+      }
+    (Int(x), Duration(y)) =>
+      match op {
+        Add => Duration(x + y)
+        Sub => Duration(x - y)
+        Mul => Duration(x * y)
+        Div => if y == 0L { Nil } else { Float(x.to_double() / y.to_double()) }
         _ => Nil
       }
     (Duration(x), Float(y)) =>
@@ -485,6 +645,8 @@ fn eval_arith(
           } else {
             Duration((x.to_double() / y).round().to_int64())
           }
+        Add => Duration((x.to_double() + y).round().to_int64())
+        Sub => Duration((x.to_double() - y).round().to_int64())
         _ => Nil
       }
     (Int(x), Int(y)) =>
@@ -546,6 +708,18 @@ fn eval_field_value(
       } else {
         Bool(is_truthy(eval_field_value(trace, span, rhs, regex_cache)))
       }
+    Binary(Eq | NotEq, Literal(Nil), Literal(Nil)) =>
+      // Tempo 2.9.x: both `nil = nil` and `nil != nil` evaluate to false.
+      Bool(false)
+    Binary(NotEq, lhs, Literal(Nil)) => {
+      // Tempo 2.9.x: `x != nil` rewrites to `exists(x)`.
+      let lv = eval_field_value(trace, span, lhs, regex_cache)
+      Bool(!(lv is Nil))
+    }
+    Binary(NotEq, Literal(Nil), rhs) => {
+      let rv = eval_field_value(trace, span, rhs, regex_cache)
+      Bool(!(rv is Nil))
+    }
     Binary(
       Eq
       | NotEq
@@ -603,13 +777,11 @@ fn eval_field_value(
 }
 
 ///|
-/// Flattens and deduplicates an array of spansets in O(N log N) using a single
-/// visited map and single sort (replacing repeated O(N^2 log N) pairwise merges).
-fn flatten_spansets(sets : Array[Array[Int32]]) -> Array[Int32] {
+fn flatten_eval_spansets(sets : Array[EvalSpanset]) -> Array[Int32] {
   let out : Array[Int32] = []
   let seen : Map[Int32, Bool] = Map([])
   for i = 0; i < sets.length(); i = i + 1 {
-    let s = sets[i]
+    let s = sets[i].spans
     for j = 0; j < s.length(); j = j + 1 {
       let idx = s[j]
       if !seen.contains(idx) {
@@ -623,21 +795,30 @@ fn flatten_spansets(sets : Array[Array[Int32]]) -> Array[Int32] {
 }
 
 ///|
-fn merge_span_indices(a : Array[Int32], b : Array[Int32]) -> Array[Int32] {
+fn unique_spans_from_two_sets(
+  a : Array[EvalSpanset],
+  b : Array[EvalSpanset],
+) -> Array[Int32] {
   let out : Array[Int32] = []
   let seen : Map[Int32, Bool] = Map([])
   for i = 0; i < a.length(); i = i + 1 {
-    let idx = a[i]
-    if !seen.contains(idx) {
-      seen[idx] = true
-      out.push(idx)
+    let s = a[i].spans
+    for j = 0; j < s.length(); j = j + 1 {
+      let idx = s[j]
+      if !seen.contains(idx) {
+        seen[idx] = true
+        out.push(idx)
+      }
     }
   }
   for i = 0; i < b.length(); i = i + 1 {
-    let idx = b[i]
-    if !seen.contains(idx) {
-      seen[idx] = true
-      out.push(idx)
+    let s = b[i].spans
+    for j = 0; j < s.length(); j = j + 1 {
+      let idx = s[j]
+      if !seen.contains(idx) {
+        seen[idx] = true
+        out.push(idx)
+      }
     }
   }
   out.sort()
@@ -645,45 +826,12 @@ fn merge_span_indices(a : Array[Int32], b : Array[Int32]) -> Array[Int32] {
 }
 
 ///|
-fn spanset_signature(indices : Array[Int32]) -> String {
-  let buf = StringBuilder()
-  for i = 0; i < indices.length(); i = i + 1 {
-    if i > 0 {
-      buf.write_char(',')
-    }
-    buf.write_string(indices[i].to_string())
-  }
-  buf.to_string()
-}
-
-///|
-fn dedup_spansets(sets : Array[Array[Int32]]) -> Array[Array[Int32]] {
-  let out : Array[Array[Int32]] = []
-  let seen : Map[String, Bool] = Map([])
-  for i = 0; i < sets.length(); i = i + 1 {
-    let s = sets[i]
-    if s.length() == 0 {
-      continue
-    }
-    let sig = spanset_signature(s)
-    if !seen.contains(sig) {
-      seen[sig] = true
-      out.push(s)
-    }
-  }
-  out
-}
-
-///|
-fn mark_spanset_members(n : Int32, sets : Array[Array[Int32]]) -> Array[Bool] {
+fn mark_span_slice_members(n : Int32, spans : Array[Int32]) -> Array[Bool] {
   let mask : Array[Bool] = Array::make(n, false)
-  for i = 0; i < sets.length(); i = i + 1 {
-    let s = sets[i]
-    for j = 0; j < s.length(); j = j + 1 {
-      let idx = s[j]
-      if idx >= 0 && idx < n {
-        mask[idx] = true
-      }
+  for i = 0; i < spans.length(); i = i + 1 {
+    let idx = spans[i]
+    if idx >= 0 && idx < n {
+      mask[idx] = true
     }
   }
   mask
@@ -811,184 +959,251 @@ fn compute_has_sibling_in(
 }
 
 ///|
-fn eval_spanset_on_trace(
+fn initial_trace_spansets(trace : @model.Trace) -> Array[EvalSpanset] {
+  let n = trace.spans.length()
+  if n == 0 {
+    return []
+  }
+  let all : Array[Int32] = []
+  for i = 0; i < n; i = i + 1 {
+    all.push(i)
+  }
+  [{ spans: all, attrs: [], }]
+}
+
+///|
+fn eval_spanset_on_sets(
   trace : @model.Trace,
   expr : @ast.SpansetExpr,
+  input : Array[EvalSpanset],
   regex_cache : Map[String, @regex.Regex],
-) -> Array[Array[Int32]] raise EvalError {
+) -> Array[EvalSpanset] raise EvalError {
   let n = trace.spans.length()
   match expr {
     Selector(field_expr, _) => {
-      let matched : Array[Array[Int32]] = []
-      for i = 0; i < n; i = i + 1 {
-        let sp = trace.spans[i]
-        let ok = is_truthy(eval_field_value(trace, sp, field_expr, regex_cache))
-        if ok {
-          matched.push([i])
+      let out : Array[EvalSpanset] = []
+      for i = 0; i < input.length(); i = i + 1 {
+        let ss = input[i]
+        let kept : Array[Int32] = []
+        for j = 0; j < ss.spans.length(); j = j + 1 {
+          let idx = ss.spans[j]
+          let sp = trace.spans[idx]
+          if is_truthy(eval_field_value(trace, sp, field_expr, regex_cache)) {
+            kept.push(idx)
+          }
+        }
+        if kept.length() > 0 {
+          out.push({ spans: kept, attrs: ss.attrs, })
         }
       }
-      matched
+      out
+    }
+    PipelineExpr(stages, _) => {
+      let out : Array[EvalSpanset] = []
+      for i = 0; i < input.length(); i = i + 1 {
+        let (sub_sets, _) = apply_trace_pipeline(
+          trace,
+          [input[i]],
+          stages,
+          regex_cache,
+        )
+        for j = 0; j < sub_sets.length(); j = j + 1 {
+          out.push(sub_sets[j])
+        }
+      }
+      out
     }
     BinarySpanset(op, lhs, rhs, _) => {
-      let left_sets = eval_spanset_on_trace(trace, lhs, regex_cache)
-      let right_sets = eval_spanset_on_trace(trace, rhs, regex_cache)
-      match op {
-        Or => {
-          let all : Array[Array[Int32]] = []
-          for i = 0; i < left_sets.length(); i = i + 1 {
-            all.push(left_sets[i])
-          }
-          for i = 0; i < right_sets.length(); i = i + 1 {
-            all.push(right_sets[i])
-          }
-          dedup_spansets(all)
-        }
-        Union => {
-          if left_sets.length() == 0 || right_sets.length() == 0 {
-            return []
-          }
-          let merged_l = flatten_spansets(left_sets)
-          let merged_r = flatten_spansets(right_sets)
-          [merge_span_indices(merged_l, merged_r)]
-        }
-        Descendant | Child | Ancestor | Parent | Sibling => {
-          // Tempo 2.9.x standard structural operators filter and return RHS spansets only.
-          if left_sets.length() == 0 || right_sets.length() == 0 {
-            return []
-          }
-          let in_left = mark_spanset_members(n, left_sets)
-          let rhs_hit = match op {
-            Descendant => compute_has_ancestor(trace, in_left)
-            Child => compute_has_parent_in(trace, in_left)
-            Ancestor => compute_has_descendant(trace, in_left)
-            Parent => compute_has_child_in(trace, in_left)
-            Sibling => compute_has_sibling_in(trace, in_left)
-            _ => Array::make(n, false)
-          }
-          let results : Array[Array[Int32]] = []
-          for j = 0; j < right_sets.length(); j = j + 1 {
-            let rs = right_sets[j]
-            let mut matched = false
-            for k = 0; k < rs.length(); k = k + 1 {
-              if rhs_hit[rs[k]] {
-                matched = true
-                break
+      let out : Array[EvalSpanset] = []
+      for i = 0; i < input.length(); i = i + 1 {
+        let ss = input[i]
+        let curr : Array[EvalSpanset] = [ss]
+        let left_sets = eval_spanset_on_sets(trace, lhs, curr, regex_cache)
+        let right_sets = eval_spanset_on_sets(trace, rhs, curr, regex_cache)
+        match op {
+          // Tempo 2.9.x OpSpansetAnd (`&&`): per input spanset, if both lhs and rhs are
+          // non-empty, emit a single spanset containing `uniqueSpans(lhs, rhs)`.
+          Union =>
+            if left_sets.length() > 0 && right_sets.length() > 0 {
+              let merged = unique_spans_from_two_sets(left_sets, right_sets)
+              if merged.length() > 0 {
+                out.push({ spans: merged, attrs: ss.attrs, })
               }
             }
-            if matched {
-              results.push(rs)
-            }
-          }
-          dedup_spansets(results)
-        }
-        NotDescendant | NotChild | NotAncestor | NotParent | NotSibling => {
-          // Tempo 2.9.x negated structural operators return RHS spansets that do NOT satisfy the relation.
-          if right_sets.length() == 0 {
-            return []
-          }
-          if left_sets.length() == 0 {
-            return dedup_spansets(right_sets)
-          }
-          let in_left = mark_spanset_members(n, left_sets)
-          let rhs_hit = match op {
-            NotDescendant => compute_has_ancestor(trace, in_left)
-            NotChild => compute_has_parent_in(trace, in_left)
-            NotAncestor => compute_has_descendant(trace, in_left)
-            NotParent => compute_has_child_in(trace, in_left)
-            NotSibling => compute_has_sibling_in(trace, in_left)
-            _ => Array::make(n, false)
-          }
-          let results : Array[Array[Int32]] = []
-          for j = 0; j < right_sets.length(); j = j + 1 {
-            let rs = right_sets[j]
-            let mut any_hit = false
-            for k = 0; k < rs.length(); k = k + 1 {
-              if rhs_hit[rs[k]] {
-                any_hit = true
-                break
+          // Tempo 2.9.x OpSpansetUnion (`||`): per input spanset, if either lhs or rhs is
+          // non-empty, emit a single spanset containing `uniqueSpans(lhs, rhs)`.
+          Or =>
+            if left_sets.length() > 0 || right_sets.length() > 0 {
+              let merged = unique_spans_from_two_sets(left_sets, right_sets)
+              if merged.length() > 0 {
+                out.push({ spans: merged, attrs: ss.attrs, })
               }
             }
-            if !any_hit {
-              results.push(rs)
+          Descendant
+          | Child
+          | Ancestor
+          | Parent
+          | Sibling
+          | NotDescendant
+          | NotChild
+          | NotAncestor
+          | NotParent
+          | NotSibling
+          | UnionDescendant
+          | UnionChild
+          | UnionAncestor
+          | UnionParent
+          | UnionSibling => {
+            // Tempo 2.9.x joinSpansets invariant: structural ops require at most 1 spanset per side.
+            if right_sets.length() == 0 {
+              continue
             }
-          }
-          dedup_spansets(results)
-        }
-        UnionDescendant
-        | UnionChild
-        | UnionAncestor
-        | UnionParent
-        | UnionSibling => {
-          // Tempo 2.9.x bilateral union structural operators (&>>, &>, &<<, &<, &~)
-          // return participating spans from both LHS and RHS in O(N).
-          if left_sets.length() == 0 || right_sets.length() == 0 {
-            return []
-          }
-          let in_left = mark_spanset_members(n, left_sets)
-          let in_right = mark_spanset_members(n, right_sets)
-          let (rhs_hit, lhs_hit) = match op {
-            UnionDescendant =>
-              (
-                compute_has_ancestor(trace, in_left),
-                compute_has_descendant(trace, in_right),
+            if left_sets.length() > 1 || right_sets.length() > 1 {
+              raise InvalidQuery(
+                "spanset operators are not supported for multiple spansets per trace. consider using coalesce()",
               )
-            UnionChild =>
-              (
-                compute_has_parent_in(trace, in_left),
-                compute_has_child_in(trace, in_right),
-              )
-            UnionAncestor =>
-              (
-                compute_has_descendant(trace, in_left),
-                compute_has_ancestor(trace, in_right),
-              )
-            UnionParent =>
-              (
-                compute_has_child_in(trace, in_left),
-                compute_has_parent_in(trace, in_right),
-              )
-            UnionSibling =>
-              (
-                compute_has_sibling_in(trace, in_left),
-                compute_has_sibling_in(trace, in_right),
-              )
-            _ => (Array::make(n, false), Array::make(n, false))
-          }
-          let combined : Array[Int32] = []
-          for i = 0; i < n; i = i + 1 {
-            if (in_left[i] && lhs_hit[i]) || (in_right[i] && rhs_hit[i]) {
-              combined.push(i)
             }
-          }
-          if combined.length() == 0 {
-            []
-          } else {
-            [combined]
+            let rhs_spans = right_sets[0].spans
+            if rhs_spans.length() == 0 {
+              continue
+            }
+            let lhs_spans : Array[Int32] = if left_sets.length() >= 1 {
+              left_sets[0].spans
+            } else {
+              []
+            }
+            match op {
+              Descendant | Child | Ancestor | Parent | Sibling => {
+                if lhs_spans.length() == 0 {
+                  continue
+                }
+                let in_left = mark_span_slice_members(n, lhs_spans)
+                let rhs_hit = match op {
+                  Descendant => compute_has_ancestor(trace, in_left)
+                  Child => compute_has_parent_in(trace, in_left)
+                  Ancestor => compute_has_descendant(trace, in_left)
+                  Parent => compute_has_child_in(trace, in_left)
+                  Sibling => compute_has_sibling_in(trace, in_left)
+                  _ => Array::make(n, false)
+                }
+                let matched : Array[Int32] = []
+                for k = 0; k < rhs_spans.length(); k = k + 1 {
+                  let idx = rhs_spans[k]
+                  if rhs_hit[idx] {
+                    matched.push(idx)
+                  }
+                }
+                if matched.length() > 0 {
+                  out.push({ spans: matched, attrs: ss.attrs, })
+                }
+              }
+              NotDescendant | NotChild | NotAncestor | NotParent | NotSibling =>
+                if lhs_spans.length() == 0 {
+                  out.push({ spans: rhs_spans, attrs: ss.attrs, })
+                } else {
+                  let in_left = mark_span_slice_members(n, lhs_spans)
+                  let rhs_hit = match op {
+                    NotDescendant => compute_has_ancestor(trace, in_left)
+                    NotChild => compute_has_parent_in(trace, in_left)
+                    NotAncestor => compute_has_descendant(trace, in_left)
+                    NotParent => compute_has_child_in(trace, in_left)
+                    NotSibling => compute_has_sibling_in(trace, in_left)
+                    _ => Array::make(n, false)
+                  }
+                  let matched : Array[Int32] = []
+                  for k = 0; k < rhs_spans.length(); k = k + 1 {
+                    let idx = rhs_spans[k]
+                    if !rhs_hit[idx] {
+                      matched.push(idx)
+                    }
+                  }
+                  if matched.length() > 0 {
+                    out.push({ spans: matched, attrs: ss.attrs, })
+                  }
+                }
+              UnionDescendant
+              | UnionChild
+              | UnionAncestor
+              | UnionParent
+              | UnionSibling => {
+                if lhs_spans.length() == 0 {
+                  continue
+                }
+                let in_left = mark_span_slice_members(n, lhs_spans)
+                let in_right = mark_span_slice_members(n, rhs_spans)
+                let (rhs_hit, lhs_hit) = match op {
+                  UnionDescendant =>
+                    (
+                      compute_has_ancestor(trace, in_left),
+                      compute_has_descendant(trace, in_right),
+                    )
+                  UnionChild =>
+                    (
+                      compute_has_parent_in(trace, in_left),
+                      compute_has_child_in(trace, in_right),
+                    )
+                  UnionAncestor =>
+                    (
+                      compute_has_descendant(trace, in_left),
+                      compute_has_ancestor(trace, in_right),
+                    )
+                  UnionParent =>
+                    (
+                      compute_has_child_in(trace, in_left),
+                      compute_has_parent_in(trace, in_right),
+                    )
+                  UnionSibling =>
+                    (
+                      compute_has_sibling_in(trace, in_left),
+                      compute_has_sibling_in(trace, in_right),
+                    )
+                  _ => (Array::make(n, false), Array::make(n, false))
+                }
+                let combined : Array[Int32] = []
+                for idx = 0; idx < n; idx = idx + 1 {
+                  if (in_left[idx] && lhs_hit[idx]) ||
+                    (in_right[idx] && rhs_hit[idx]) {
+                    combined.push(idx)
+                  }
+                }
+                if combined.length() > 0 {
+                  out.push({ spans: combined, attrs: ss.attrs, })
+                }
+              }
+              _ => ()
+            }
           }
         }
       }
+      out
     }
   }
 }
 
 ///|
-fn eval_aggregate_on_spanset(
+fn eval_aggregate_on_spans(
   trace : @model.Trace,
-  spanset : Array[Int32],
+  spans : Array[Int32],
   func : @ast.AggregateFunc,
-  attr_opt : @ast.AttributeRef?,
-) -> @model.AttrValue {
+  expr_opt : @ast.FieldExpr?,
+  regex_cache : Map[String, @regex.Regex],
+) -> @model.AttrValue raise EvalError {
   match func {
-    Count => Int(spanset.length().to_int64())
+    Count => Int(spans.length().to_int64())
     _ => {
-      let attr = match attr_opt {
-        Some(a) => a
+      let field_expr = match expr_opt {
+        Some(fe) => fe
         None => return Nil
       }
       let nums : Array[Double] = []
       let mut all_duration = true
-      for i = 0; i < spanset.length(); i = i + 1 {
-        let v = resolve_attr(trace, trace.spans[spanset[i]], attr)
+      for i = 0; i < spans.length(); i = i + 1 {
+        let v = eval_field_value(
+          trace,
+          trace.spans[spans[i]],
+          field_expr,
+          regex_cache,
+        )
         match v {
           Duration(ns) => nums.push(ns.to_double())
           Int(n) => {
@@ -1050,113 +1265,158 @@ fn eval_aggregate_on_spanset(
 }
 
 ///|
+fn eval_scalar_expr(
+  trace : @model.Trace,
+  ss : EvalSpanset,
+  expr : @ast.ScalarExpr,
+  regex_cache : Map[String, @regex.Regex],
+) -> @model.AttrValue raise EvalError {
+  match expr {
+    ScalarLiteral(v) => v
+    AggregateExpr(func, expr_opt) =>
+      eval_aggregate_on_spans(trace, ss.spans, func, expr_opt, regex_cache)
+    ScalarPipeline(stages, func, expr_opt, _) => {
+      let (sub_sets, _) = apply_trace_pipeline(trace, [ss], stages, regex_cache)
+      let spans = flatten_eval_spansets(sub_sets)
+      eval_aggregate_on_spans(trace, spans, func, expr_opt, regex_cache)
+    }
+    ScalarBinary(op, lhs, rhs) => {
+      let lv = eval_scalar_expr(trace, ss, lhs, regex_cache)
+      let rv = eval_scalar_expr(trace, ss, rhs, regex_cache)
+      eval_arith(op, lv, rv)
+    }
+  }
+}
+
+///|
+fn clone_attrs_with(
+  existing : Array[(String, @model.AttrValue)],
+  key : String,
+  val : @model.AttrValue,
+) -> Array[(String, @model.AttrValue)] {
+  let out : Array[(String, @model.AttrValue)] = []
+  for i = 0; i < existing.length(); i = i + 1 {
+    out.push(existing[i])
+  }
+  out.push((key, val))
+  out
+}
+
+///|
 fn apply_trace_pipeline(
   trace : @model.Trace,
-  initial_sets : Array[Array[Int32]],
+  initial_sets : Array[EvalSpanset],
   stages : Array[@ast.PipelineStage],
   regex_cache : Map[String, @regex.Regex],
-) -> (Array[Array[Int32]], Array[@ast.AttributeRef]) raise EvalError {
+) -> (Array[EvalSpanset], Array[@ast.AttributeRef]) raise EvalError {
   let mut sets = initial_sets
   let mut selected_attrs : Array[@ast.AttributeRef] = []
-  let mut is_grouped = false
   for i = 0; i < stages.length(); i = i + 1 {
+    if sets.length() == 0 {
+      return ([], selected_attrs)
+    }
     match stages[i] {
+      SpansetStage(expr, _) =>
+        sets = eval_spanset_on_sets(trace, expr, sets, regex_cache)
       Select(attrs, _) => selected_attrs = attrs
-      Coalesce(_) =>
-        if sets.length() > 0 {
-          let combined = flatten_spansets(sets)
-          sets = if combined.length() > 0 { [combined] } else { [] }
-          is_grouped = false
+      Coalesce(_) => {
+        let combined = flatten_eval_spansets(sets)
+        sets = if combined.length() > 0 {
+          [{ spans: combined, attrs: [], }]
+        } else {
+          []
         }
-      By(attr, _) => {
-        is_grouped = true
-        let groups : Map[String, Array[Int32]] = Map([])
-        let order : Array[String] = []
-        for j = 0; j < sets.length(); j = j + 1 {
-          for k = 0; k < sets[j].length(); k = k + 1 {
-            let idx = sets[j][k]
-            let key = resolve_attr(trace, trace.spans[idx], attr).to_display_string()
+      }
+      By(field_expr, _) => {
+        // Tempo 2.9.x GroupOperation: sub-group each input spanset independently,
+        // forwarding prior group attributes.
+        let by_label = "by(\{@ast.format_field_expr(field_expr)})"
+        let next_sets : Array[EvalSpanset] = []
+        for s_idx = 0; s_idx < sets.length(); s_idx = s_idx + 1 {
+          let ss = sets[s_idx]
+          let groups : Map[String, Array[Int32]] = Map([])
+          let group_vals : Map[String, @model.AttrValue] = Map([])
+          let order : Array[String] = []
+          for k = 0; k < ss.spans.length(); k = k + 1 {
+            let idx = ss.spans[k]
+            let val = eval_field_value(
+              trace,
+              trace.spans[idx],
+              field_expr,
+              regex_cache,
+            )
+            let key = val.to_display_string()
             match groups.get(key) {
               Some(arr) => arr.push(idx)
               None => {
                 groups[key] = [idx]
+                group_vals[key] = val
                 order.push(key)
               }
             }
           }
-        }
-        let next_sets : Array[Array[Int32]] = []
-        for j = 0; j < order.length(); j = j + 1 {
-          match groups.get(order[j]) {
-            Some(arr) => next_sets.push(merge_span_indices(arr, []))
-            None => ()
+          for j = 0; j < order.length(); j = j + 1 {
+            let k = order[j]
+            match (groups.get(k), group_vals.get(k)) {
+              (Some(arr), Some(v)) =>
+                next_sets.push({
+                  spans: arr,
+                  attrs: clone_attrs_with(ss.attrs, by_label, v),
+                })
+              _ => ()
+            }
           }
         }
         sets = next_sets
       }
-      AggregateFilter(func, attr_opt, cmp, rhs_val, _) => {
-        // When matching selector-level spansets (each length 1) without an explicit
-        // `by(...)` partition, TraceQL aggregates evaluate over the trace's matched spans.
-        let agg_sets = if !is_grouped && sets.length() > 1 {
-          let mut all_singletons = true
-          for j = 0; j < sets.length(); j = j + 1 {
-            if sets[j].length() != 1 {
-              all_singletons = false
-              break
-            }
-          }
-          if all_singletons {
-            [flatten_spansets(sets)]
-          } else {
-            sets
-          }
-        } else {
-          sets
-        }
-        let kept : Array[Array[Int32]] = []
-        for j = 0; j < agg_sets.length(); j = j + 1 {
-          let agg_val = eval_aggregate_on_spanset(
-            trace,
-            agg_sets[j],
-            func,
-            attr_opt,
-          )
-          if compare_values(cmp, agg_val, rhs_val, regex_cache) {
-            kept.push(agg_sets[j])
+      ScalarFilter(cmp, lhs, rhs, _) => {
+        let kept : Array[EvalSpanset] = []
+        for j = 0; j < sets.length(); j = j + 1 {
+          let ss = sets[j]
+          let lv = eval_scalar_expr(trace, ss, lhs, regex_cache)
+          let rv = eval_scalar_expr(trace, ss, rhs, regex_cache)
+          if compare_values(cmp, lv, rv, regex_cache) {
+            kept.push(ss)
           }
         }
         sets = kept
       }
-      MetricsOp(_, _, _, _) => break
+      MetricsOp(_, _, _, _) | MetricsSecondStage(_, _, _) => break
     }
   }
   (sets, selected_attrs)
 }
 
 ///|
-/// Evaluates a parsed TraceQL v2 query against an in-memory `TraceStore`.
-/// Automatically dispatches to TraceQL Metrics evaluation when a metrics stage is present.
-pub fn eval(
-  store : @model.TraceStore,
-  query : @ast.Query,
-) -> EvalOutput raise EvalError {
-  let regex_cache : Map[String, @regex.Regex] = Map([])
+priv struct ParsedPipelinePlan {
+  pre_stages : Array[@ast.PipelineStage]
+  metrics_stage : (
+    @ast.MetricFunc,
+    @ast.AttributeRef?,
+    Array[@ast.AttributeRef],
+  )?
+  second_stage : (@ast.MetricsSecondStageOp, Int32)?
+}
 
-  // Check if the query terminates with a TraceQL Metrics stage and enforce pipeline invariants
+///|
+fn build_pipeline_plan(
+  query : @ast.Query,
+) -> ParsedPipelinePlan raise EvalError {
+  let pre_stages : Array[@ast.PipelineStage] = []
   let mut metrics_stage : (
     @ast.MetricFunc,
     @ast.AttributeRef?,
     Array[@ast.AttributeRef],
   )? = None
-  let pre_stages : Array[@ast.PipelineStage] = []
+  let mut second_stage : (@ast.MetricsSecondStageOp, Int32)? = None
   for i = 0; i < query.pipeline.length(); i = i + 1 {
-    if !(metrics_stage is None) {
-      raise InvalidQuery(
-        "Pipeline stage cannot follow a terminal TraceQL metrics stage",
-      )
-    }
     match query.pipeline[i] {
       MetricsOp(mfunc, attr_opt, group_by, _) => {
+        if !(metrics_stage is None) {
+          raise InvalidQuery(
+            "Pipeline stage cannot follow a terminal TraceQL metrics stage",
+          )
+        }
         match mfunc {
           QuantileOverTime(qs) => {
             if qs.length() == 0 {
@@ -1173,31 +1433,133 @@ pub fn eval(
               }
             }
           }
+          Compare(_, top_n, start_ns, end_ns) => {
+            if top_n <= 0 {
+              raise InvalidQuery("`compare()` topN must be greater than 0")
+            }
+            if (start_ns != 0L || end_ns != 0L) &&
+              (start_ns <= 0L || end_ns <= 0L || end_ns <= start_ns) {
+              raise InvalidQuery(
+                "`compare()` timestamps must be positive with end > start",
+              )
+            }
+          }
           _ => ()
         }
         metrics_stage = Some((mfunc, attr_opt, group_by))
       }
-      other => pre_stages.push(other)
+      MetricsSecondStage(op, limit, _) => {
+        match metrics_stage {
+          None =>
+            raise InvalidQuery(
+              "Second-stage metrics operator (`topk` / `bottomk`) requires a preceding metrics stage",
+            )
+          Some((Compare(_, _, _, _), _, _)) =>
+            raise InvalidQuery(
+              "`compare()` cannot be used with second-stage functions",
+            )
+          Some(_) => ()
+        }
+        if !(second_stage is None) {
+          raise InvalidQuery(
+            "Pipeline stage cannot follow a terminal TraceQL metrics stage",
+          )
+        }
+        if limit <= 0 {
+          raise InvalidQuery("`topk` / `bottomk` limit must be greater than 0")
+        }
+        second_stage = Some((op, limit))
+      }
+      other => {
+        if !(metrics_stage is None) {
+          raise InvalidQuery(
+            "Pipeline stage cannot follow a terminal TraceQL metrics stage",
+          )
+        }
+        pre_stages.push(other)
+      }
     }
   }
+  { pre_stages, metrics_stage, second_stage, }
+}
+
+///|
+/// Evaluates a single trace through the spanset root + pre-metrics pipeline.
+fn eval_trace_spansets(
+  trace : @model.Trace,
+  query : @ast.Query,
+  pre_stages : Array[@ast.PipelineStage],
+  regex_cache : Map[String, @regex.Regex],
+) -> (Array[EvalSpanset], Array[@ast.AttributeRef]) raise EvalError {
+  let init = initial_trace_spansets(trace)
+  if init.length() == 0 {
+    return ([], [])
+  }
+  let after_root = if query.has_implicit_root {
+    init
+  } else {
+    eval_spanset_on_sets(trace, query.spanset, init, regex_cache)
+  }
+  if after_root.length() == 0 {
+    return ([], [])
+  }
+  apply_trace_pipeline(trace, after_root, pre_stages, regex_cache)
+}
+
+///|
+/// Evaluates a parsed TraceQL v2 query against an in-memory `TraceStore`.
+/// Automatically dispatches to TraceQL Metrics evaluation when a metrics stage is present.
+pub fn eval(
+  store : @model.TraceStore,
+  query : @ast.Query,
+) -> EvalOutput raise EvalError {
+  let regex_cache : Map[String, @regex.Regex] = Map([])
+  let plan = build_pipeline_plan(query)
+  let hint_cfg = extract_hints(query.hints)
 
   let matched_traces : Array[MatchedTrace] = []
+  let matched_starts : Array[Int64] = []
   for i = 0; i < store.traces.length(); i = i + 1 {
     let trace = store.traces[i]
-    let raw_sets = eval_spanset_on_trace(trace, query.spanset, regex_cache)
-    if raw_sets.length() == 0 {
+    if !should_keep_sample(trace.trace_id, hint_cfg.trace_sample) {
       continue
     }
-    let (final_sets, selected_attrs) = apply_trace_pipeline(
-      trace, raw_sets, pre_stages, regex_cache,
+    let (final_sets, selected_attrs) = eval_trace_spansets(
+      trace,
+      query,
+      plan.pre_stages,
+      regex_cache,
     )
     if final_sets.length() == 0 {
       continue
     }
-    let flat_indices = flatten_spansets(final_sets)
+    let raw_flat = flatten_eval_spansets(final_sets)
+    let flat_indices : Array[Int32] = match hint_cfg.span_sample {
+      None => raw_flat
+      Some(_) => {
+        let kept : Array[Int32] = []
+        for j = 0; j < raw_flat.length(); j = j + 1 {
+          let sp = trace.spans[raw_flat[j]]
+          if should_keep_sample(
+              "\{trace.trace_id}:\{sp.span_id}",
+              hint_cfg.span_sample,
+            ) {
+            kept.push(raw_flat[j])
+          }
+        }
+        kept
+      }
+    }
+    if flat_indices.length() == 0 {
+      continue
+    }
     let span_ids : Array[String] = []
     let rows : Array[SelectedRow] = []
-    if metrics_stage is None {
+    let raw_spansets : Array[Array[Int32]] = []
+    for j = 0; j < final_sets.length(); j = j + 1 {
+      raw_spansets.push(final_sets[j].spans)
+    }
+    if plan.metrics_stage is None {
       for j = 0; j < flat_indices.length(); j = j + 1 {
         let sp = trace.spans[flat_indices[j]]
         span_ids.push(sp.span_id)
@@ -1226,16 +1588,40 @@ pub fn eval(
       trace_duration_ns: trace.trace_duration_ns,
       matched_span_ids: span_ids,
       matched_span_indices: flat_indices,
-      spansets: final_sets,
+      spansets: raw_spansets,
       rows,
     })
+    matched_starts.push(trace.start_time_unix_nano)
   }
 
-  match metrics_stage {
+  match plan.metrics_stage {
     Some((mfunc, attr_opt, group_by)) =>
       MetricResults(
-        eval_metrics(store, matched_traces, mfunc, attr_opt, group_by),
+        eval_metrics(
+          store,
+          matched_traces,
+          mfunc,
+          attr_opt,
+          group_by,
+          plan.second_stage,
+          hint_cfg,
+          regex_cache,
+        ),
       )
-    None => TraceResults(matched_traces)
+    None =>
+      if hint_cfg.most_recent && matched_traces.length() > 1 {
+        let order : Array[Int32] = []
+        for i = 0; i < matched_traces.length(); i = i + 1 {
+          order.push(i)
+        }
+        order.sort_by(fn(a, b) { matched_starts[b].compare(matched_starts[a]) })
+        let sorted_traces : Array[MatchedTrace] = []
+        for i = 0; i < order.length(); i = i + 1 {
+          sorted_traces.push(matched_traces[order[i]])
+        }
+        TraceResults(sorted_traces)
+      } else {
+        TraceResults(matched_traces)
+      }
   }
 }

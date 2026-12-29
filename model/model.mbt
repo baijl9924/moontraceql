@@ -320,6 +320,7 @@ pub(all) struct Span {
   mut depth : Int32
   mut nested_set_left : Int32
   mut nested_set_right : Int32
+  mut nested_set_parent : Int32
 }
 
 ///|
@@ -373,6 +374,7 @@ pub fn Span::new(
     depth: 0,
     nested_set_left: 0,
     nested_set_right: 0,
+    nested_set_parent: -1,
   }
 }
 
@@ -483,6 +485,7 @@ pub fn Trace::from_spans(trace_id : String, raw_spans : Array[Span]) -> Trace {
       depth: 0,
       nested_set_left: 0,
       nested_set_right: 0,
+      nested_set_parent: -1,
     }
     match span_id_to_index.get(copy.span_id) {
       Some(existing_idx) => {
@@ -572,6 +575,15 @@ pub fn Trace::from_spans(trace_id : String, raw_spans : Array[Span]) -> Trace {
   for i = 0; i < spans.length(); i = i + 1 {
     if !visited[i] {
       run_iter_dfs(i)
+    }
+  }
+  // Assign nestedSetParent: parent's nestedSetLeft, or -1 for root spans (Tempo 2.9.x convention)
+  for i = 0; i < spans.length(); i = i + 1 {
+    let pidx = spans[i].parent_index
+    if pidx >= 0 && pidx < spans.length() {
+      spans[i].nested_set_parent = spans[pidx].nested_set_left
+    } else {
+      spans[i].nested_set_parent = -1
     }
   }
 

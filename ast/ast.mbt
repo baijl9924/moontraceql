@@ -11,7 +11,7 @@ pub(all) enum AttrScope {
 }
 
 ///|
-/// Built-in TraceQL span/trace/event/link intrinsic fields.
+/// Built-in TraceQL span/trace/event/link intrinsic fields (Grafana Tempo 2.9.x).
 #derive(Eq, Debug)
 pub(all) enum Intrinsic {
   Duration
@@ -20,12 +20,14 @@ pub(all) enum Intrinsic {
   StatusMessage
   Kind
   SpanId
+  ParentId
   TraceId
   RootName
   RootServiceName
   TraceDuration
   NestedSetLeft
   NestedSetRight
+  NestedSetParent
   ChildCount
   Parent
   EventName
@@ -47,7 +49,7 @@ pub(all) enum AttributeRef {
 }
 
 ///|
-/// Binary operators inside `{ ... }` field expressions and aggregate comparisons.
+/// Binary operators inside `{ ... }` field expressions and scalar/aggregate expressions.
 #derive(Eq, Debug)
 pub(all) enum BinaryOp {
   And
@@ -77,7 +79,7 @@ pub(all) enum UnaryOp {
 }
 
 ///|
-/// Field predicate / arithmetic expression inside `{ ... }`.
+/// Field predicate / arithmetic expression inside `{ ... }`, `by(...)`, or `avg(...)`.
 #derive(Eq, Debug)
 pub(all) enum FieldExpr {
   Empty
@@ -111,15 +113,16 @@ pub(all) enum StructuralOp {
 }
 
 ///|
-/// Spanset expression tree (selectors combined by structural/logical operators).
+/// Spanset expression tree (selectors, parenthesized pipelines, and structural/logical ops).
 #derive(Eq, Debug)
 pub(all) enum SpansetExpr {
   Selector(FieldExpr, @lexer.SourceSpan)
   BinarySpanset(StructuralOp, SpansetExpr, SpansetExpr, @lexer.SourceSpan)
+  PipelineExpr(Array[PipelineStage], @lexer.SourceSpan)
 }
 
 ///|
-/// TraceQL spanset aggregate functions used in pipeline filters (`| count() > 2`).
+/// TraceQL spanset aggregate functions used in scalar filters (`| count() > 2`).
 #derive(Eq, Debug)
 pub(all) enum AggregateFunc {
   Count
@@ -130,7 +133,23 @@ pub(all) enum AggregateFunc {
 }
 
 ///|
-/// TraceQL Metrics aggregation operators (`| rate()`, `| quantile_over_time(...)`).
+/// Scalar expression in a pipeline filter (`count() > 2`, `max(1 + .a) - min(.a) > 3`,
+/// `({ true } | count()) + ({ false } | count()) = 1`).
+#derive(Eq, Debug)
+pub(all) enum ScalarExpr {
+  ScalarLiteral(@model.AttrValue)
+  AggregateExpr(AggregateFunc, FieldExpr?)
+  ScalarPipeline(
+    Array[PipelineStage],
+    AggregateFunc,
+    FieldExpr?,
+    @lexer.SourceSpan,
+  )
+  ScalarBinary(BinaryOp, ScalarExpr, ScalarExpr)
+}
+
+///|
+/// TraceQL Metrics first-stage aggregation operators (`rate()`, `quantile_over_time(...)`, `compare(...)`).
 #derive(Eq, Debug)
 pub(all) enum MetricFunc {
   Rate
@@ -141,30 +160,46 @@ pub(all) enum MetricFunc {
   SumOverTime
   QuantileOverTime(Array[Double])
   HistogramOverTime
+  Compare(FieldExpr, Int32, Int64, Int64)
 }
 
 ///|
-/// Pipeline transformation, filtering, or metrics stage following `|`.
+/// TraceQL Metrics second-stage operators (`topk(N)`, `bottomk(N)`).
+#derive(Eq, Debug)
+pub(all) enum MetricsSecondStageOp {
+  TopK
+  BottomK
+}
+
+///|
+/// Query execution hint attached via trailing `with (key=value, ...)`.
+#derive(Eq, Debug)
+pub(all) struct QueryHint {
+  name : String
+  value : @model.AttrValue
+  span : @lexer.SourceSpan
+}
+
+///|
+/// Pipeline transformation, filtering, or metrics stage following `|` (or implicit root).
 #derive(Eq, Debug)
 pub(all) enum PipelineStage {
+  SpansetStage(SpansetExpr, @lexer.SourceSpan)
   Select(Array[AttributeRef], @lexer.SourceSpan)
   Coalesce(@lexer.SourceSpan)
-  By(AttributeRef, @lexer.SourceSpan)
-  AggregateFilter(
-    AggregateFunc,
-    AttributeRef?,
-    BinaryOp,
-    @model.AttrValue,
-    @lexer.SourceSpan,
-  )
+  By(FieldExpr, @lexer.SourceSpan)
+  ScalarFilter(BinaryOp, ScalarExpr, ScalarExpr, @lexer.SourceSpan)
   MetricsOp(MetricFunc, AttributeRef?, Array[AttributeRef], @lexer.SourceSpan)
+  MetricsSecondStage(MetricsSecondStageOp, Int32, @lexer.SourceSpan)
 }
 
 ///|
-/// Complete parsed TraceQL v2 query AST.
+/// Complete parsed TraceQL v2 query AST (Grafana Tempo 2.9.x compatible).
 #derive(Eq, Debug)
 pub(all) struct Query {
   spanset : SpansetExpr
+  has_implicit_root : Bool
   pipeline : Array[PipelineStage]
+  hints : Array[QueryHint]
   source : String
 }

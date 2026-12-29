@@ -22,6 +22,8 @@ pub fn format_literal(@model.AttrValue) -> String
 
 pub fn format_query(Query) -> String
 
+pub fn format_scalar_expr(ScalarExpr) -> String
+
 pub fn format_spanset(SpansetExpr) -> String
 
 pub fn format_stage(PipelineStage) -> String
@@ -95,12 +97,14 @@ pub(all) enum Intrinsic {
   StatusMessage
   Kind
   SpanId
+  ParentId
   TraceId
   RootName
   RootServiceName
   TraceDuration
   NestedSetLeft
   NestedSetRight
+  NestedSetParent
   ChildCount
   Parent
   EventName
@@ -121,28 +125,55 @@ pub(all) enum MetricFunc {
   SumOverTime
   QuantileOverTime(Array[Double])
   HistogramOverTime
+  Compare(FieldExpr, Int32, Int64, Int64)
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) enum MetricsSecondStageOp {
+  TopK
+  BottomK
 }
 
 #derive(Eq, @debug.Debug)
 pub(all) enum PipelineStage {
+  SpansetStage(SpansetExpr, @lexer.SourceSpan)
   Select(Array[AttributeRef], @lexer.SourceSpan)
   Coalesce(@lexer.SourceSpan)
-  By(AttributeRef, @lexer.SourceSpan)
-  AggregateFilter(AggregateFunc, AttributeRef?, BinaryOp, @model.AttrValue, @lexer.SourceSpan)
+  By(FieldExpr, @lexer.SourceSpan)
+  ScalarFilter(BinaryOp, ScalarExpr, ScalarExpr, @lexer.SourceSpan)
   MetricsOp(MetricFunc, AttributeRef?, Array[AttributeRef], @lexer.SourceSpan)
+  MetricsSecondStage(MetricsSecondStageOp, Int32, @lexer.SourceSpan)
 }
 
 #derive(Eq, @debug.Debug)
 pub(all) struct Query {
   spanset : SpansetExpr
+  has_implicit_root : Bool
   pipeline : Array[PipelineStage]
+  hints : Array[QueryHint]
   source : String
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct QueryHint {
+  name : String
+  value : @model.AttrValue
+  span : @lexer.SourceSpan
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) enum ScalarExpr {
+  ScalarLiteral(@model.AttrValue)
+  AggregateExpr(AggregateFunc, FieldExpr?)
+  ScalarPipeline(Array[PipelineStage], AggregateFunc, FieldExpr?, @lexer.SourceSpan)
+  ScalarBinary(BinaryOp, ScalarExpr, ScalarExpr)
 }
 
 #derive(Eq, @debug.Debug)
 pub(all) enum SpansetExpr {
   Selector(FieldExpr, @lexer.SourceSpan)
   BinarySpanset(StructuralOp, SpansetExpr, SpansetExpr, @lexer.SourceSpan)
+  PipelineExpr(Array[PipelineStage], @lexer.SourceSpan)
 }
 
 #derive(Eq, @debug.Debug)

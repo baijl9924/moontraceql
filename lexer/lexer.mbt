@@ -69,7 +69,15 @@ fn is_hex_digit(c : Char) -> Bool {
 
 ///|
 fn is_duration_unit_start(c : Char) -> Bool {
-  c == 'n' || c == 'u' || c == 'µ' || c == 'm' || c == 's' || c == 'h'
+  c == 'n' ||
+  c == 'u' ||
+  c == 'µ' ||
+  c == 'm' ||
+  c == 's' ||
+  c == 'h' ||
+  c == 'd' ||
+  c == 'w' ||
+  c == 'y'
 }
 
 ///|
@@ -220,6 +228,18 @@ fn Lexer::read_unit(self : Lexer) -> (String, Double)? {
     Some('h') => {
       ignore(self.advance())
       Some(("h", 3_600_000_000_000.0))
+    }
+    Some('d') => {
+      ignore(self.advance())
+      Some(("d", 86_400_000_000_000.0))
+    }
+    Some('w') => {
+      ignore(self.advance())
+      Some(("w", 604_800_000_000_000.0))
+    }
+    Some('y') => {
+      ignore(self.advance())
+      Some(("y", 31_536_000_000_000_000.0))
     }
     _ => None
   }
@@ -597,13 +617,6 @@ pub fn tokenize(input : String) -> Array[Token] raise LexError {
           ignore(lex.advance())
           tokens.push({
             kind: RegexEq,
-            span: SourceSpan::new(start, lex.pos, line, col),
-          })
-        } else if lex.peek() == Some('=') {
-          // Accept `==` ergonomically as `=`
-          ignore(lex.advance())
-          tokens.push({
-            kind: Eq,
             span: SourceSpan::new(start, lex.pos, line, col),
           })
         } else {

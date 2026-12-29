@@ -95,6 +95,14 @@ pub(all) struct MatchedTrace {
 }
 
 #derive(Eq, @debug.Debug)
+pub(all) struct MetricExemplar {
+  trace_id : String
+  span_id : String
+  timestamp_ns : Int64
+  value : Double?
+}
+
+#derive(Eq, @debug.Debug)
 pub(all) struct MetricSeries {
   labels : Array[(String, String)]
   value : Double?
@@ -102,6 +110,7 @@ pub(all) struct MetricSeries {
   matched_span_count : Int32
   formatted_value : String
   buckets : Array[HistogramBucket]
+  exemplars : Array[MetricExemplar]
 }
 
 #derive(Eq, @debug.Debug)

@@ -251,6 +251,7 @@ pub fn trace_waterfall_to_json(
         ("child_count", Json::number(sp.children.length().to_double())),
         ("nested_set_left", Json::number(sp.nested_set_left.to_double())),
         ("nested_set_right", Json::number(sp.nested_set_right.to_double())),
+        ("nested_set_parent", Json::number(sp.nested_set_parent.to_double())),
         ("offset_ns", Json::number(offset_ns.to_double())),
         ("offset_formatted", Json::string(@model.format_duration_ns(offset_ns))),
         ("duration_ns", Json::number(dur.to_double())),
@@ -359,6 +360,24 @@ pub fn eval_output_to_json(output : @engine.EvalOutput) -> Json {
             ]),
           )
         }
+        let ex_items : Array[Json] = []
+        for e = 0; e < s.exemplars.length(); e = e + 1 {
+          let ex = s.exemplars[e]
+          ex_items.push(
+            json_obj([
+              ("trace_id", Json::string(ex.trace_id)),
+              ("span_id", Json::string(ex.span_id)),
+              ("timestamp_ns", int64_to_json(ex.timestamp_ns)),
+              (
+                "value",
+                match ex.value {
+                  Some(v) => Json::number(v)
+                  None => Json::null()
+                },
+              ),
+            ]),
+          )
+        }
         series_items.push(
           json_obj([
             ("labels", Json::object(lbls)),
@@ -376,6 +395,7 @@ pub fn eval_output_to_json(output : @engine.EvalOutput) -> Json {
               Json::number(s.matched_span_count.to_double()),
             ),
             ("buckets", Json::array(bkts)),
+            ("exemplars", Json::array(ex_items)),
           ]),
         )
       }

@@ -80,7 +80,7 @@
       <div class="editor-group">
         <label for="query-input" class="field-label" data-i18n="queryLabel">TraceQL Expression</label>
         <p id="query-hint" class="field-hint" data-i18n="queryHint">
-          Press Ctrl/Cmd + Enter to execute. Supports Tempo 2.9.x span:/trace: intrinsics, 6 attribute scopes, parent.*, 15 structural operators (including &amp;&gt;&gt; bilateral &amp; negated), aggregates, and snapshot TraceQL Metrics.
+          Press Ctrl/Cmd + Enter to execute. Full Tempo 2.9.5 TraceQL support: 22 intrinsics, 6 attribute scopes, arrayValue matching, 15 structural operators, spanset &amp;&amp;/||/by/coalesce pipelines, compare/topk/bottomk metrics, and with(...) hints.
         </p>
         <textarea
           id="query-input"

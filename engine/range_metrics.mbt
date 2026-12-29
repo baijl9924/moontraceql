@@ -97,7 +97,8 @@ fn empty_bucket_value(
     Zero => Some(0.0)
     Auto =>
       match func {
-        Rate | CountOverTime | HistogramOverTime => Some(0.0)
+        Rate | CountOverTime | HistogramOverTime | Compare(_, _, _, _) =>
+          Some(0.0)
         _ => None
       }
   }
@@ -112,6 +113,295 @@ fn format_range_point_value(
   match value_opt {
     None => "null"
     Some(_) => format_metric_value(value_opt, is_duration, func)
+  }
+}
+
+///|
+/// Tempo 2.9.x per-bucket `topk(N)` / `bottomk(N)` filter on range time series.
+fn apply_second_stage_range(
+  series : Array[RangeMetricSeries],
+  bucket_count : Int32,
+  second_stage : (@ast.MetricsSecondStageOp, Int32)?,
+) -> Array[RangeMetricSeries] {
+  match second_stage {
+    None => series
+    Some((op, limit)) => {
+      if series.length() <= limit {
+        return series
+      }
+      // Track which (series_idx, bucket_idx) pairs survive topk/bottomk at each bucket
+      let keep_point : Array[Array[Bool]] = []
+      let series_alive : Array[Bool] = Array::make(series.length(), false)
+      for s = 0; s < series.length(); s = s + 1 {
+        keep_point.push(Array::make(bucket_count, false))
+      }
+      for b = 0; b < bucket_count; b = b + 1 {
+        let candidates : Array[(Int32, Double)] = []
+        for s = 0; s < series.length(); s = s + 1 {
+          match series[s].points[b].value {
+            Some(v) => candidates.push((s, v))
+            None => ()
+          }
+        }
+        candidates.sort_by(fn(a, c) {
+          let cmp = match op {
+            TopK => c.1.compare(a.1)
+            BottomK => a.1.compare(c.1)
+          }
+          if cmp != 0 {
+            cmp
+          } else {
+            a.0.compare(c.0)
+          }
+        })
+        let take = if candidates.length() < limit {
+          candidates.length()
+        } else {
+          limit
+        }
+        for k = 0; k < take; k = k + 1 {
+          let s_idx = candidates[k].0
+          keep_point[s_idx][b] = true
+          series_alive[s_idx] = true
+        }
+      }
+      let out : Array[RangeMetricSeries] = []
+      for s = 0; s < series.length(); s = s + 1 {
+        if !series_alive[s] {
+          continue
+        }
+        let pts : Array[RangeBucketPoint] = []
+        for b = 0; b < bucket_count; b = b + 1 {
+          let orig = series[s].points[b]
+          if keep_point[s][b] {
+            pts.push(orig)
+          } else {
+            pts.push({
+              timestamp_ns: orig.timestamp_ns,
+              end_ns: orig.end_ns,
+              value: None,
+              sample_count: 0,
+              matched_span_count: orig.matched_span_count,
+              formatted_value: "null",
+            })
+          }
+        }
+        out.push({ labels: series[s].labels, points: pts, })
+      }
+      out
+    }
+  }
+}
+
+///|
+fn eval_compare_range(
+  store : @model.TraceStore,
+  query : @ast.Query,
+  pre_stages : Array[@ast.PipelineStage],
+  filter_expr : @ast.FieldExpr,
+  top_n : Int32,
+  sel_start_ns : Int64,
+  sel_end_ns : Int64,
+  range_start : Int64,
+  range_end : Int64,
+  step_ns : Int64,
+  bucket_count : Int32,
+  empty_policy : EmptyBucketPolicy,
+  hint_cfg : HintConfig,
+  regex_cache : Map[String, @regex.Regex],
+) -> RangeMetricsResult raise EvalError {
+  let mult = hint_metric_multiplier(hint_cfg)
+  let baselines : Map[String, Map[String, Array[Int32]]] = Map([])
+  let selections : Map[String, Map[String, Array[Int32]]] = Map([])
+  let baseline_totals : Map[String, Array[Int32]] = Map([])
+  let selection_totals : Map[String, Array[Int32]] = Map([])
+  let attr_order : Array[String] = []
+  let attr_seen : Map[String, Bool] = Map([])
+
+  for i = 0; i < store.traces.length(); i = i + 1 {
+    let trace = store.traces[i]
+    if !should_keep_sample(trace.trace_id, hint_cfg.trace_sample) {
+      continue
+    }
+    let (final_sets, _) = eval_trace_spansets(
+      trace, query, pre_stages, regex_cache,
+    )
+    if final_sets.length() == 0 {
+      continue
+    }
+    let flat_indices = flatten_eval_spansets(final_sets)
+    for j = 0; j < flat_indices.length(); j = j + 1 {
+      let sp = trace.spans[flat_indices[j]]
+      if !should_keep_sample(
+          "\{trace.trace_id}:\{sp.span_id}",
+          hint_cfg.span_sample,
+        ) {
+        continue
+      }
+      let ts = sp.start_time_unix_nano
+      if ts < range_start || ts > range_end {
+        continue
+      }
+      let raw_b = if ts == range_end {
+        bucket_count - 1
+      } else {
+        ((ts - range_start) / step_ns).to_int()
+      }
+      let b = if raw_b < 0 {
+        0
+      } else if raw_b >= bucket_count {
+        bucket_count - 1
+      } else {
+        raw_b
+      }
+      let in_sel = is_compare_selection(
+        trace, sp, filter_expr, sel_start_ns, sel_end_ns, regex_cache,
+      )
+      let attrs = collect_compare_attrs(trace, sp)
+      for k = 0; k < attrs.length(); k = k + 1 {
+        let (a_name, a_val) = attrs[k]
+        if !attr_seen.contains(a_name) {
+          attr_seen[a_name] = true
+          attr_order.push(a_name)
+        }
+        let target_map = if in_sel { selections } else { baselines }
+        let target_totals = if in_sel {
+          selection_totals
+        } else {
+          baseline_totals
+        }
+        let val_map = match target_map.get(a_name) {
+          Some(vm) => vm
+          None => {
+            let vm : Map[String, Array[Int32]] = Map([])
+            target_map[a_name] = vm
+            vm
+          }
+        }
+        let arr = match val_map.get(a_val) {
+          Some(a) => a
+          None => {
+            let a = Array::make(bucket_count, 0)
+            val_map[a_val] = a
+            a
+          }
+        }
+        arr[b] = arr[b] + 1
+        let tot = match target_totals.get(a_name) {
+          Some(a) => a
+          None => {
+            let a = Array::make(bucket_count, 0)
+            target_totals[a_name] = a
+            a
+          }
+        }
+        tot[b] = tot[b] + 1
+      }
+    }
+  }
+
+  attr_order.sort()
+  let series : Array[RangeMetricSeries] = []
+  let func_tag : @ast.MetricFunc = Compare(
+    filter_expr, top_n, sel_start_ns, sel_end_ns,
+  )
+
+  fn counts_to_points(counts : Array[Int32]) -> Array[RangeBucketPoint] {
+    let pts : Array[RangeBucketPoint] = []
+    for b = 0; b < bucket_count; b = b + 1 {
+      let b_start = range_start + b.to_int64() * step_ns
+      let raw_end = b_start + step_ns
+      let b_end = if raw_end > range_end { range_end } else { raw_end }
+      let c = counts[b]
+      let val_opt : Double? = if c == 0 {
+        empty_bucket_value(func_tag, empty_policy)
+      } else {
+        Some(c.to_double() * mult)
+      }
+      pts.push({
+        timestamp_ns: b_start,
+        end_ns: b_end,
+        value: val_opt,
+        sample_count: c,
+        matched_span_count: c,
+        formatted_value: format_range_point_value(val_opt, false, func_tag),
+      })
+    }
+    pts
+  }
+
+  fn emit_range_group(
+    meta_type : String,
+    source : Map[String, Map[String, Array[Int32]]],
+  ) -> Unit {
+    for i = 0; i < attr_order.length(); i = i + 1 {
+      let a_name = attr_order[i]
+      match source.get(a_name) {
+        None => ()
+        Some(val_map) => {
+          let entries : Array[(String, Int32, Array[Int32])] = []
+          val_map.each(fn(v, arr) {
+            let mut sum = 0
+            for b = 0; b < arr.length(); b = b + 1 {
+              sum = sum + arr[b]
+            }
+            entries.push((v, sum, arr))
+          })
+          entries.sort_by(fn(a, c) {
+            let cmp = c.1.compare(a.1)
+            if cmp != 0 {
+              cmp
+            } else {
+              lexical_compare_str(a.0, c.0)
+            }
+          })
+          let take = if entries.length() < top_n {
+            entries.length()
+          } else {
+            top_n
+          }
+          for t = 0; t < take; t = t + 1 {
+            let (v, _, arr) = entries[t]
+            series.push({
+              labels: [("__meta_type", meta_type), (a_name, v)],
+              points: counts_to_points(arr),
+            })
+          }
+        }
+      }
+    }
+  }
+
+  emit_range_group("baseline", baselines)
+  emit_range_group("selection", selections)
+  for i = 0; i < attr_order.length(); i = i + 1 {
+    let a_name = attr_order[i]
+    match baseline_totals.get(a_name) {
+      Some(arr) =>
+        series.push({
+          labels: [("__meta_type", "baseline_total"), (a_name, "")],
+          points: counts_to_points(arr),
+        })
+      None => ()
+    }
+    match selection_totals.get(a_name) {
+      Some(arr) =>
+        series.push({
+          labels: [("__meta_type", "selection_total"), (a_name, "")],
+          points: counts_to_points(arr),
+        })
+      None => ()
+    }
+  }
+  {
+    metric_name: "compare",
+    is_duration: false,
+    start_ns: range_start,
+    end_ns: range_end,
+    step_ns,
+    empty_policy,
+    bucket_count,
+    series,
   }
 }
 
@@ -132,45 +422,11 @@ pub fn eval_range_metrics(
   if step_ns <= 0L {
     raise InvalidQuery("Range metric `step` must be greater than 0ns")
   }
-  let mut metrics_stage : (
-    @ast.MetricFunc,
-    @ast.AttributeRef?,
-    Array[@ast.AttributeRef],
-  )? = None
-  let pre_stages : Array[@ast.PipelineStage] = []
-  for i = 0; i < query.pipeline.length(); i = i + 1 {
-    if !(metrics_stage is None) {
-      raise InvalidQuery(
-        "Pipeline stage cannot follow a terminal TraceQL metrics stage",
-      )
-    }
-    match query.pipeline[i] {
-      MetricsOp(mfunc, attr_opt, group_by, _) => {
-        match mfunc {
-          QuantileOverTime(qs) => {
-            if qs.length() == 0 {
-              raise InvalidQuery(
-                "`quantile_over_time` requires at least one quantile parameter in [0.0, 1.0]",
-              )
-            }
-            for k = 0; k < qs.length(); k = k + 1 {
-              let p = qs[k]
-              if !(p >= 0.0 && p <= 1.0) {
-                raise InvalidQuery(
-                  "Quantile parameter `\{p}` must be in range [0.0, 1.0]",
-                )
-              }
-            }
-          }
-          _ => ()
-        }
-        metrics_stage = Some((mfunc, attr_opt, group_by))
-      }
-      other => pre_stages.push(other)
-    }
-  }
+  let plan = build_pipeline_plan(query)
+  let hint_cfg = extract_hints(query.hints)
+  let mult = hint_metric_multiplier(hint_cfg)
 
-  let (func, attr_opt, group_by) = match metrics_stage {
+  let (func, attr_opt, group_by) = match plan.metrics_stage {
     Some(stage) => stage
     None =>
       raise InvalidQuery(
@@ -203,8 +459,29 @@ pub fn eval_range_metrics(
     )
   }
   let bucket_count = bucket_count_64.to_int()
-
   let regex_cache : Map[String, @regex.Regex] = Map([])
+
+  match func {
+    Compare(filter_expr, top_n, sel_start, sel_end) =>
+      return eval_compare_range(
+        store,
+        query,
+        plan.pre_stages,
+        filter_expr,
+        top_n,
+        sel_start,
+        sel_end,
+        range_start,
+        range_end,
+        step_ns,
+        bucket_count,
+        empty_policy,
+        hint_cfg,
+        regex_cache,
+      )
+    _ => ()
+  }
+
   let group_labels : Map[String, Array[(String, String)]] = Map([])
   let group_bucket_counts : Map[String, Array[Int32]] = Map([])
   let group_bucket_samples : Map[String, Array[Array[Double]]] = Map([])
@@ -220,19 +497,27 @@ pub fn eval_range_metrics(
 
   for i = 0; i < store.traces.length(); i = i + 1 {
     let trace = store.traces[i]
-    let raw_sets = eval_spanset_on_trace(trace, query.spanset, regex_cache)
-    if raw_sets.length() == 0 {
+    if !should_keep_sample(trace.trace_id, hint_cfg.trace_sample) {
       continue
     }
-    let (final_sets, _) = apply_trace_pipeline(
-      trace, raw_sets, pre_stages, regex_cache,
+    let (final_sets, _) = eval_trace_spansets(
+      trace,
+      query,
+      plan.pre_stages,
+      regex_cache,
     )
     if final_sets.length() == 0 {
       continue
     }
-    let flat_indices = flatten_spansets(final_sets)
+    let flat_indices = flatten_eval_spansets(final_sets)
     for j = 0; j < flat_indices.length(); j = j + 1 {
       let sp = trace.spans[flat_indices[j]]
+      if !should_keep_sample(
+          "\{trace.trace_id}:\{sp.span_id}",
+          hint_cfg.span_sample,
+        ) {
+        continue
+      }
       let ts = sp.start_time_unix_nano
       if ts < range_start || ts > range_end {
         continue
@@ -366,19 +651,19 @@ pub fn eval_range_metrics(
               if matched_cnt == 0 {
                 (empty_bucket_value(func, empty_policy), 0)
               } else {
-                (Some(matched_cnt.to_double() / b_secs), matched_cnt)
+                (Some(matched_cnt.to_double() * mult / b_secs), matched_cnt)
               }
             CountOverTime =>
               if matched_cnt == 0 {
                 (empty_bucket_value(func, empty_policy), 0)
               } else {
-                (Some(matched_cnt.to_double()), matched_cnt)
+                (Some(matched_cnt.to_double() * mult), matched_cnt)
               }
             HistogramOverTime =>
               if s_arr.length() == 0 {
                 (empty_bucket_value(func, empty_policy), 0)
               } else {
-                (Some(s_arr.length().to_double()), s_arr.length())
+                (Some(s_arr.length().to_double() * mult), s_arr.length())
               }
             AvgOverTime =>
               if s_arr.length() == 0 {
@@ -398,7 +683,7 @@ pub fn eval_range_metrics(
                 for k = 0; k < s_arr.length(); k = k + 1 {
                   sum = sum + s_arr[k]
                 }
-                (Some(sum), s_arr.length())
+                (Some(sum * mult), s_arr.length())
               }
             MinOverTime =>
               if s_arr.length() == 0 {
@@ -412,7 +697,7 @@ pub fn eval_range_metrics(
               } else {
                 (Some(s_arr[s_arr.length() - 1]), s_arr.length())
               }
-            QuantileOverTime(_) => (None, 0)
+            QuantileOverTime(_) | Compare(_, _, _, _) => (None, 0)
           }
           points.push({
             timestamp_ns: b_start,
@@ -430,6 +715,12 @@ pub fn eval_range_metrics(
     }
   }
 
+  let final_series = apply_second_stage_range(
+    series,
+    bucket_count,
+    plan.second_stage,
+  )
+
   {
     metric_name: metric_func_name(func),
     is_duration,
@@ -438,6 +729,6 @@ pub fn eval_range_metrics(
     step_ns,
     empty_policy,
     bucket_count,
-    series,
+    series: final_series,
   }
 }
