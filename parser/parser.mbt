@@ -331,7 +331,7 @@ pub fn parse(input : String) -> @ast.Query raise ParseError {
       // Disambiguate parenthesized spanset / spansetPipelineExpression vs scalarPipelineExpressionFilter
       let saved = p.pos
       let as_spanset : Result[@ast.SpansetExpr, ParseError] = Ok(
-        p.parse_spanset_or(),
+        p.parse_spanset_logic(),
       ) catch {
         e => Err(e)
       }
@@ -353,7 +353,7 @@ pub fn parse(input : String) -> @ast.Query raise ParseError {
         }
       }
     }
-    _ => spanset = p.parse_spanset_or()
+    _ => spanset = p.parse_spanset_logic()
   }
 
   let mut saw_metrics_first = false
@@ -479,25 +479,26 @@ fn Parser::parse_hint_static(
 }
 
 ///|
-fn Parser::parse_spanset_or(self : Parser) -> @ast.SpansetExpr raise ParseError {
-  let mut left = self.parse_spanset_and()
-  while self.peek().kind == Or {
-    let op_tok = self.advance()
-    let right = self.parse_spanset_and()
-    left = BinarySpanset(Or, left, right, op_tok.span)
-  }
-  left
-}
-
-///|
-fn Parser::parse_spanset_and(
+/// Parses spanset logical `&&` and `||` at equal precedence, left-associatively
+/// (matching the TraceQL v2 `%left AND OR` grammar).
+fn Parser::parse_spanset_logic(
   self : Parser,
 ) -> @ast.SpansetExpr raise ParseError {
   let mut left = self.parse_spanset_structural()
-  while self.peek().kind == And {
-    let op_tok = self.advance()
-    let right = self.parse_spanset_structural()
-    left = BinarySpanset(Union, left, right, op_tok.span)
+  while true {
+    match self.peek().kind {
+      And => {
+        let op_tok = self.advance()
+        let right = self.parse_spanset_structural()
+        left = BinarySpanset(Union, left, right, op_tok.span)
+      }
+      Or => {
+        let op_tok = self.advance()
+        let right = self.parse_spanset_structural()
+        left = BinarySpanset(Or, left, right, op_tok.span)
+      }
+      _ => break
+    }
   }
   left
 }
@@ -557,7 +558,7 @@ fn Parser::parse_spanset_filter(
     )
     (Empty, span)
   } else {
-    let expr = self.parse_field_or()
+    let expr = self.parse_field_logic()
     let close = self.expect(RBrace, "`}` to close spanset selector")
     let span = @lexer.SourceSpan::new(
       open.span.start,
@@ -591,7 +592,7 @@ fn Parser::parse_spanset_primary(
           first_stages.push(self.parse_scalar_filter_stage())
         IntLit(_) | FloatLit(_) | DurationLit(_) | Minus =>
           first_stages.push(self.parse_scalar_filter_stage())
-        _ => leading_spanset = Some(self.parse_spanset_or())
+        _ => leading_spanset = Some(self.parse_spanset_logic())
       }
       if self.peek().kind == Pipe {
         match leading_spanset {
@@ -638,23 +639,24 @@ fn Parser::parse_spanset_primary(
 }
 
 ///|
-fn Parser::parse_field_or(self : Parser) -> @ast.FieldExpr raise ParseError {
-  let mut left = self.parse_field_and()
-  while self.peek().kind == Or {
-    ignore(self.advance())
-    let right = self.parse_field_and()
-    left = Binary(Or, left, right)
-  }
-  left
-}
-
-///|
-fn Parser::parse_field_and(self : Parser) -> @ast.FieldExpr raise ParseError {
+/// Parses field logical `&&` and `||` at equal precedence, left-associatively
+/// (matching the TraceQL v2 `%left AND OR` grammar).
+fn Parser::parse_field_logic(self : Parser) -> @ast.FieldExpr raise ParseError {
   let mut left = self.parse_field_cmp()
-  while self.peek().kind == And {
-    ignore(self.advance())
-    let right = self.parse_field_cmp()
-    left = Binary(And, left, right)
+  while true {
+    match self.peek().kind {
+      And => {
+        ignore(self.advance())
+        let right = self.parse_field_cmp()
+        left = Binary(And, left, right)
+      }
+      Or => {
+        ignore(self.advance())
+        let right = self.parse_field_cmp()
+        left = Binary(Or, left, right)
+      }
+      _ => break
+    }
   }
   left
 }
@@ -676,11 +678,57 @@ fn token_to_cmp_op(kind : @lexer.TokenKind) -> @ast.BinaryOp? {
 
 ///|
 fn Parser::parse_field_cmp(self : Parser) -> @ast.FieldExpr raise ParseError {
+  if self.peek().kind == NilLit {
+    let nil_tok = self.advance()
+    match self.peek().kind {
+      Eq => {
+        ignore(self.advance())
+        if self.peek().kind == NilLit {
+          ignore(self.advance())
+          return Binary(Eq, Literal(Nil), Literal(Nil))
+        }
+        raise self.error_at(
+          nil_tok.span,
+          "`nil` cannot be compared with `=` (use `!= nil`, `nil = nil`, or `nil != nil`)",
+        )
+      }
+      NotEq => {
+        ignore(self.advance())
+        if self.peek().kind == NilLit {
+          ignore(self.advance())
+          return Binary(NotEq, Literal(Nil), Literal(Nil))
+        }
+        let right = self.parse_field_add()
+        return Binary(NotEq, Literal(Nil), right)
+      }
+      _ =>
+        raise self.error_at(
+          nil_tok.span,
+          "Unexpected `nil` literal (use `!= nil` for existence checks)",
+        )
+    }
+  }
   let mut left = self.parse_field_add()
   while true {
     match token_to_cmp_op(self.peek().kind) {
+      Some(NotEq) => {
+        ignore(self.advance())
+        if self.peek().kind == NilLit {
+          ignore(self.advance())
+          left = Binary(NotEq, left, Literal(Nil))
+        } else {
+          let right = self.parse_field_add()
+          left = Binary(NotEq, left, right)
+        }
+      }
       Some(op) => {
         ignore(self.advance())
+        if self.peek().kind == NilLit {
+          raise self.error_at(
+            self.peek().span,
+            "`nil` cannot be used with `\{@ast.format_binary_op(op)}` (use `!= nil` or `!(.attr != nil)`)",
+          )
+        }
         let right = self.parse_field_add()
         left = Binary(op, left, right)
       }
@@ -785,13 +833,9 @@ fn Parser::parse_field_primary(
       ignore(self.advance())
       Literal(Bool(b))
     }
-    NilLit => {
-      ignore(self.advance())
-      Literal(Nil)
-    }
     LParen => {
       ignore(self.advance())
-      let inner = self.parse_field_or()
+      let inner = self.parse_field_logic()
       ignore(self.expect(RParen, "`)` to close parenthesized expression"))
       inner
     }
@@ -890,10 +934,6 @@ fn Parser::parse_literal_value(
       ignore(self.advance())
       Bool(b)
     }
-    NilLit => {
-      ignore(self.advance())
-      Nil
-    }
     _ => raise self.error_at(tok.span, "Expected literal value")
   }
 }
@@ -923,7 +963,7 @@ fn Parser::parse_aggregate_call(
         _ => Sum
       }
       ignore(self.expect(LParen, "`(` after `\{fn_name}`"))
-      let expr = self.parse_field_or()
+      let expr = self.parse_field_logic()
       ignore(self.expect(RParen, "`)` after `\{fn_name}(...)`"))
       (func, Some(expr))
     }
@@ -1012,7 +1052,7 @@ fn Parser::parse_wrapped_scalar_pipeline(
     IntLit(_) | FloatLit(_) | DurationLit(_) | Minus =>
       stages.push(self.parse_scalar_filter_stage())
     _ => {
-      let sp = self.parse_spanset_or()
+      let sp = self.parse_spanset_logic()
       stages.push(SpansetStage(sp, open.span))
     }
   }
@@ -1110,7 +1150,7 @@ fn Parser::parse_scalar_primary(
     }
     IntLit(_) | FloatLit(_) | DurationLit(_) | Minus if !allow_pipeline =>
       ScalarLiteral(self.parse_literal_value())
-    StringLit(_) | BoolLit(_) | NilLit if !allow_pipeline =>
+    StringLit(_) | BoolLit(_) if !allow_pipeline =>
       ScalarLiteral(self.parse_literal_value())
     _ =>
       if allow_pipeline {
@@ -1183,7 +1223,7 @@ fn Parser::parse_non_metrics_stage(
   let tok = self.peek()
   match tok.kind {
     LBrace | LParen => {
-      let expr = self.parse_spanset_or()
+      let expr = self.parse_spanset_logic()
       SpansetStage(expr, tok.span)
     }
     Ident("select") => {
@@ -1231,7 +1271,7 @@ fn Parser::parse_non_metrics_stage(
           "`by(...)` requires a field expression",
         )
       }
-      let expr = self.parse_field_or()
+      let expr = self.parse_field_logic()
       let close = self.expect(RParen, "`)` after `by(...)`")
       let span = @lexer.SourceSpan::new(
         tok.span.start,

@@ -200,12 +200,11 @@ pub fn format_literal(val : @model.AttrValue) -> String {
 ///|
 fn field_op_prec(op : BinaryOp) -> Int32 {
   match op {
-    Or => 1
-    And => 2
-    Eq | NotEq | RegexEq | NotRegexEq | Lt | LtEq | Gt | GtEq => 3
-    Add | Sub => 4
-    Mul | Div | Mod => 5
-    Pow => 6
+    And | Or => 1
+    Eq | NotEq | RegexEq | NotRegexEq | Lt | LtEq | Gt | GtEq => 2
+    Add | Sub => 3
+    Mul | Div | Mod => 4
+    Pow => 5
   }
 }
 
@@ -330,9 +329,8 @@ pub fn format_scalar_expr(expr : ScalarExpr) -> String {
 ///|
 fn spanset_op_prec(op : StructuralOp) -> Int32 {
   match op {
-    Or => 1
-    Union => 2
-    _ => 3
+    Or | Union => 1
+    _ => 2
   }
 }
 
