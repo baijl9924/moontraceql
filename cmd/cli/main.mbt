@@ -7,7 +7,7 @@ fn print_cli_usage() -> Unit {
     "  moon run --target native cmd/cli -- stats [--file <otlp.json|otlp.ndjson>] [--json]",
   )
   println(
-    "  moon run --target native cmd/cli -- query [--file <path>] [--json] '<traceql>'",
+    "  moon run --target native cmd/cli -- query [--file <path>] [--strict] [--step <dur>] [--empty-buckets <auto|null|zero>] [--json] '<traceql>'",
   )
   println(
     "  moon run --target native cmd/cli -- diff [--file <path>] [--json] <baseline_id> <candidate_id>",
@@ -22,6 +22,8 @@ fn print_cli_usage() -> Unit {
 ///|
 priv struct NativeFlags {
   mut file_path : String?
+  mut step_str : String?
+  mut empty_policy_str : String?
   mut json_mode : Bool
   mut strict_mode : Bool
   mut flag_error : String?
@@ -45,6 +47,8 @@ fn fail_native_cli(json_mode : Bool, msg : String) -> Unit {
 fn parse_native_flags(args : Array[String], start : Int32) -> NativeFlags {
   let flags : NativeFlags = {
     file_path: None,
+    step_str: None,
+    empty_policy_str: None,
     json_mode: false,
     strict_mode: false,
     flag_error: None,
@@ -59,6 +63,26 @@ fn parse_native_flags(args : Array[String], start : Int32) -> NativeFlags {
     } else if a == "--strict" {
       flags.strict_mode = true
       i = i + 1
+    } else if a == "--step" {
+      if i + 1 < args.length() && !args[i + 1].has_prefix("-") {
+        flags.step_str = Some(args[i + 1])
+        i = i + 2
+      } else {
+        flags.flag_error = Some(
+          "Flag `--step` requires a duration argument (e.g. `1s`, `500ms`)",
+        )
+        break
+      }
+    } else if a == "--empty-buckets" {
+      if i + 1 < args.length() && !args[i + 1].has_prefix("-") {
+        flags.empty_policy_str = Some(args[i + 1])
+        i = i + 2
+      } else {
+        flags.flag_error = Some(
+          "Flag `--empty-buckets` requires `auto`, `null`, or `zero`",
+        )
+        break
+      }
     } else if a == "--file" || a == "-f" {
       if i + 1 < args.length() && !args[i + 1].has_prefix("-") {
         flags.file_path = Some(args[i + 1])
@@ -215,17 +239,62 @@ async fn main {
           }
         None => ()
       }
-      let res = Ok(@tql.execute(store, q)) catch {
-        err => Err(Show::to_string(err))
-      }
-      match res {
-        Ok(out) =>
-          if flags.json_mode {
-            println(@tql.eval_output_to_json(out).stringify())
-          } else {
-            println(@tql.render_eval_output(out))
+      match flags.step_str {
+        Some(raw_step) => {
+          let step_ns = match
+            (Ok(@tql.parse_duration_ns(raw_step)) catch {
+              e => Err(Show::to_string(e))
+            }) {
+            Ok(ns) => ns
+            Err(msg) => {
+              fail_native_cli(flags.json_mode, msg)
+              return
+            }
           }
-        Err(msg) => fail_native_cli(flags.json_mode, msg)
+          let policy : @engine.EmptyBucketPolicy = match
+            flags.empty_policy_str {
+            Some(pstr) =>
+              match @engine.EmptyBucketPolicy::from_str(pstr) {
+                Some(p) => p
+                None => {
+                  fail_native_cli(
+                    flags.json_mode,
+                    "Invalid `--empty-buckets` value `\{pstr}` (expected `auto`, `null`, or `zero`)",
+                  )
+                  return
+                }
+              }
+            None => Auto
+          }
+          let range_res = Ok(
+            @tql.execute_range(store, q, step_ns~, empty_policy=policy),
+          ) catch {
+            err => Err(Show::to_string(err))
+          }
+          match range_res {
+            Ok(out) =>
+              if flags.json_mode {
+                println(@tql.range_metrics_to_json(out).stringify())
+              } else {
+                println(@tql.render_range_metrics(out))
+              }
+            Err(msg) => fail_native_cli(flags.json_mode, msg)
+          }
+        }
+        None => {
+          let res = Ok(@tql.execute(store, q)) catch {
+            err => Err(Show::to_string(err))
+          }
+          match res {
+            Ok(out) =>
+              if flags.json_mode {
+                println(@tql.eval_output_to_json(out).stringify())
+              } else {
+                println(@tql.render_eval_output(out))
+              }
+            Err(msg) => fail_native_cli(flags.json_mode, msg)
+          }
+        }
       }
     }
     "diff" => {

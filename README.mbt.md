@@ -73,11 +73,17 @@ test "readme: query microservices and AI agent OTLP traces with Tempo 2.9.x sema
   let diags = @moontraceql.lint_query("{ .service.name =~ \".*\" }")
   assert_eq(diags.length(), 2)
 
-  // 6. OTLP NDJSON auto-parsing and trace latency diff
+  // 6. Time-bucketed range metrics (2s step with Auto vs Null empty-bucket policy)
   let ext = @moontraceql.parse_otlp_auto(
     @moontraceql.extended_otlp_ndjson_dataset(),
   )
   assert_eq(ext.trace_count(), 5)
+  let range = @moontraceql.execute_range(
+    ext,
+    "{} | count_over_time() by (span:status)",
+    step_ns=@moontraceql.parse_duration_ns("2s"),
+  )
+  assert_eq(range.bucket_count, 7)
   let diff = @moontraceql.diff_traces(
     ext.get_trace("tr-agent-fast").unwrap(),
     ext.get_trace("tr-agent-n-plus-one").unwrap(),

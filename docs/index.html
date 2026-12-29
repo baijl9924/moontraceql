@@ -122,7 +122,24 @@
           <div class="subpanel">
             <div class="subpanel-head">
               <h3 data-i18n="outputHeading">Query Output</h3>
-              <span class="badge badge-neutral" id="result-meta-badge">-</span>
+              <div class="toolbar-actions">
+                <div class="range-controls" id="range-controls" hidden>
+                  <label for="metric-step-select" class="visually-hidden">Metrics mode and step</label>
+                  <select id="metric-step-select" class="select-input select-compact" aria-label="Metrics mode or step interval">
+                    <option value="">Snapshot (whole store)</option>
+                    <option value="1s">Range: 1s step</option>
+                    <option value="2s">Range: 2s step</option>
+                    <option value="5s">Range: 5s step</option>
+                  </select>
+                  <label for="metric-empty-select" class="visually-hidden">Empty bucket policy</label>
+                  <select id="metric-empty-select" class="select-input select-compact" aria-label="Empty bucket policy" disabled>
+                    <option value="auto">Empty: Auto</option>
+                    <option value="null">Empty: Null gap</option>
+                    <option value="zero">Empty: Zero</option>
+                  </select>
+                </div>
+                <span class="badge badge-neutral" id="result-meta-badge">-</span>
+              </div>
             </div>
             <div id="results-container"></div>
           </div>

@@ -250,4 +250,56 @@ check("4,096-leaf star-tree {name='leaf'} >> {name='leaf'} completes in linear t
   console.log(`STAR_4096_MEDIAN_EVAL_MS=${median}`);
 });
 
+// 14. Time-bucketed range metrics (Auto vs Null vs Zero empty-bucket policies)
+check("time-bucketed range metrics enforce step, empty-bucket policies, and multi-quantile", () => {
+  const autoRes = JSON.parse(
+    eng.analyze_range_query_json(ds, "{} | count_over_time() by (span:status)", "2s", "auto", false),
+  );
+  assert.equal(autoRes.ok, true);
+  assert.equal(autoRes.result.mode, "range");
+  assert.equal(autoRes.result.bucket_count, 7);
+  assert.ok(autoRes.result.series.length >= 2);
+  // Bucket 3 (+6s..+8s) has 0 spans: auto count_over_time emits 0
+  for (const s of autoRes.result.series) {
+    assert.equal(s.points[3].value, 0);
+  }
+
+  const nullRes = JSON.parse(
+    eng.analyze_range_query_json(ds, "{} | count_over_time()", "2s", "null", false),
+  );
+  assert.equal(nullRes.ok, true);
+  assert.equal(nullRes.result.series[0].points[3].value, null);
+  assert.equal(nullRes.result.series[0].points[3].formatted_value, "null");
+
+  const avgAuto = JSON.parse(
+    eng.analyze_range_query_json(ds, "{} | avg_over_time(span:duration)", "2s", "auto", false),
+  );
+  assert.equal(avgAuto.ok, true);
+  assert.equal(avgAuto.result.series[0].points[3].value, null);
+
+  const avgZero = JSON.parse(
+    eng.analyze_range_query_json(ds, "{} | avg_over_time(span:duration)", "2s", "zero", false),
+  );
+  assert.equal(avgZero.ok, true);
+  assert.equal(avgZero.result.series[0].points[3].value, 0);
+
+  const badNonMetric = JSON.parse(
+    eng.analyze_range_query_json(ds, "{ span:status = error }", "2s", "auto", false),
+  );
+  assert.equal(badNonMetric.ok, false);
+});
+
+// 15. Lexicographical string ordering (not shortlex)
+check("string comparison uses lexicographical order rather than shortlex", () => {
+  const payload = JSON.stringify({
+    spans: [
+      { traceId: "tlex", spanId: "s1", name: "alpha", startTimeUnixNano: 0, endTimeUnixNano: 10 },
+      { traceId: "tlex", spanId: "s2", name: "beta", startTimeUnixNano: 0, endTimeUnixNano: 10 },
+    ],
+  });
+  const r = JSON.parse(eng.analyze_query_json(payload, '{ name < "beta" }'));
+  assert.equal(r.ok, true);
+  assert.deepEqual(r.result.traces[0].matched_span_ids, ["s1"]);
+});
+
 console.log(`CONFORMANCE_ESM_PASS (${passed}/${passed} checks)`);

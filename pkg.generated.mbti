@@ -24,6 +24,8 @@ pub fn eval_output_to_json(@engine.EvalOutput) -> @json.Json
 
 pub fn execute(@model.TraceStore, String) -> @engine.EvalOutput raise QueryError
 
+pub fn execute_range(@model.TraceStore, String, step_ns~ : Int64, start_ns? : Int64?, end_ns? : Int64?, empty_policy? : @engine.EmptyBucketPolicy) -> @engine.RangeMetricsResult raise QueryError
+
 pub fn execute_unchecked(@model.TraceStore, String) -> @engine.EvalOutput raise QueryError
 
 pub fn extended_otlp_ndjson_dataset() -> String
@@ -31,6 +33,8 @@ pub fn extended_otlp_ndjson_dataset() -> String
 pub fn format_query(String) -> String raise @parser.ParseError
 
 pub fn lint_query(String) -> Array[@linter.Diagnostic] raise @parser.ParseError
+
+pub fn parse_duration_ns(String) -> Int64 raise @parser.ParseError
 
 pub fn parse_otlp_auto(String, strict? : Bool) -> @model.TraceStore raise @model.OtlpParseError
 
@@ -42,9 +46,13 @@ pub fn parse_query(String) -> @ast.Query raise @parser.ParseError
 
 pub fn query_otlp(String, String, strict? : Bool) -> @engine.EvalOutput raise QueryError
 
+pub fn range_metrics_to_json(@engine.RangeMetricsResult) -> @json.Json
+
 pub fn render_critical_path(@engine.CriticalPathReport) -> String
 
 pub fn render_eval_output(@engine.EvalOutput) -> String
+
+pub fn render_range_metrics(@engine.RangeMetricsResult) -> String
 
 pub fn render_store_stats(@model.TraceStore) -> String
 

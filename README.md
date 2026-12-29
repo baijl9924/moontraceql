@@ -33,7 +33,7 @@ MoonTraceQL implements a clean-room subset of Grafana Tempo 2.9.x TraceQL and Op
 | Structural operators | Standard (`>>`, `>`, `<<`, `<`, `~`) and negated (`!>>`, `!>`, `!<<`, `!<`, `!~`) filter and return RHS spans only; bilateral union (`&>>`, `&>`, `&<<`, `&<`, `&~`) returns participating spans from both sides. All 15 run in `O(N)` per trace via precomputed Euler-tour order, `parent_index`, and sibling parent buckets. | Logical `&&` combines matched spansets across a trace rather than performing multi-tuple joins. |
 | Regex (`=~`, `!~`) | Full-string anchored match (`^...$`) matching Tempo/PromQL defaults; use `.*foo.*` for substring matching. Bounded Thompson NFA (`MAX_PATTERN_LEN=4096`, `MAX_GROUP_DEPTH=64`, `MAX_NFA_INSTRUCTIONS=8192`, `MAX_EMIT_STEPS=16384`) without exponential backtracking. | Practical RE2 subset: ASCII-only `(?i)` case folding, no backreferences or lookaround assertions, linear-scan character ranges. |
 | Intrinsics & scopes | 20 intrinsics including `span:*` (`span:status`, `span:duration`, `span:name`, `span:kind`, `span:id`, `span:statusMessage`, `span:nestedSetLeft`, `span:nestedSetRight`, `span:childCount`, `span:parent`), `trace:*` (`trace:id`, `trace:duration`, `trace:rootName`, `trace:rootService`), `event:*`, `link:*`, `instrumentation:*`, 6 attribute scopes, and `parent.*` / `parent..attr`. | Status and kind intrinsics are strictly typed enums (`error`, `ok`, `unset`; `server`, `client`, etc.); comparing `status = "ERROR"` is rejected by static lint `E003`. |
-| Metrics pipeline | Snapshot store aggregation (`mode: "snapshot"`) for `rate`, `count_over_time`, `avg_over_time`, `min_over_time`, `max_over_time`, `sum_over_time`, multi-quantile `quantile_over_time(attr, p1, p2, ...)`, and fixed-bucket `histogram_over_time`. Distinguishes `sample_count` (valid numeric samples) from `matched_span_count`, returning `null` / `N/A` instead of `0` when all spans miss the attribute. Length-prefixed group-by keys prevent delimiter collisions. | Snapshot over the loaded store window; time-bucketed range queries (`start`, `end`, `step`) are tracked in Issue `#5`. |
+| Metrics pipeline | Both snapshot aggregation (`mode: "snapshot"`) and time-bucketed range queries (`mode: "range"`, `execute_range` / `--step <dur>` / `--empty-buckets <auto\|null\|zero>`) for `rate`, `count_over_time`, `avg_over_time`, `min_over_time`, `max_over_time`, `sum_over_time`, multi-quantile `quantile_over_time(attr, p1, p2, ...)`, and `histogram_over_time`. Distinguishes `sample_count` (valid numeric samples) from `matched_span_count`, returns `null` / `N/A` instead of `0` on missing attributes, and uses length-prefixed group-by keys. | Range queries enforce a 1,024-bucket safety cap and bucket spans by `start_time_unix_nano`; PromQL-style subqueries and arbitrary `with (exemplars=true)` modifiers are not yet implemented. |
 | Formatter & validator | Lossless exact integer duration formatting (`619999us` stays `619999us`) and right-associative `^` parenthesization (`(2 ^ 3) ^ 2`). Unified `execute()` runs `parse -> lint -> eval`, rejecting `E001-E006`. CLI `lint` exits 1 on Error diagnostics. | Explicit `execute_unchecked()` skips lint warnings/type checks while still enforcing engine pipeline invariants. |
 | OTLP/JSON & NDJSON | Parses `ExportTraceServiceRequest`, batch arrays, flat `spans`, and Collector NDJSON (`parse_otlp_auto`). Normalizes IDs to lowercase, rejects all-zero `traceId`/`spanId`, preserves exact `int64` via `@json.parse(..., preserve_number_repr=true)`, preserves `arrayValue`, `kvlistValue`, and `bytesValue`, reports field paths on malformed known fields, and ignores unknown forward-compatible fields. JSON export serializes `int64` outside IEEE-754 safe range (`[-2^53+1, 2^53-1]`) as decimal strings. | Lenient mode (default) allows readable short demo IDs; pass `strict=true` or `--strict` to enforce W3C/OTLP 32-hex `traceId` and 16-hex `spanId` validation (verified against `examples/otel_collector_strict.json`). |
 | Critical path | Inferred from parent-child wall-clock interval overlap via `O(k log k)` sorted-child backward sweep. Reports `root_count`, `orphan_count`, `clock_skew_count`, `attributed_duration_ns`, `unattributed_duration_ns`, and data quality notes. | Wall-clock overlap inference cannot prove causal blocking across asynchronous queues or uninstrumented work. |
@@ -74,9 +74,11 @@ moon build --deny-warn --target js --release --strip web
 cp _build/js/release/build/web/web.js _build/js/release/build/web/web.mjs
 node scripts/verify_conformance.mjs ./_build/js/release/build/web/web.mjs
 
-# Run strict OTLP Collector fixture and built-in 8-scenario demo
+# Run strict OTLP Collector fixture, range metrics, and built-in 8-scenario demo
 moon run --target native cmd/cli -- stats --strict --file examples/otel_collector_strict.json --json
+moon run --target native cmd/cli -- query --file examples/collector_export.ndjson --step 2s '{} | count_over_time() by (span:status)'
 moon run cmd/main -- demo
+moon package --list
 ```
 
 The browser ESM functions `trace_waterfall_json` and `diff_traces_json` use lenient OTLP IDs on every call. For strict IDs, call `trace_waterfall_with_mode_json(payload, traceId, matchedIdsJson, true)` or `diff_traces_with_mode_json(payload, baselineId, candidateId, true)`. The store cache is keyed by both the payload and the validation mode.
@@ -108,8 +110,9 @@ Executable doc-tests live in [README.mbt.md](./README.mbt.md) and are executed a
 - [examples/microservices_and_agent_otlp.json](./examples/microservices_and_agent_otlp.json)
 - [examples/collector_export.ndjson](./examples/collector_export.ndjson)
 - [examples/otel_collector_strict.json](./examples/otel_collector_strict.json) (strict 32/16-hex OTLP export with `int64 > 2^53`, `arrayValue`, `kvlistValue`, `bytesValue`)
+- [examples/otel_sdk_workflow.md](./examples/otel_sdk_workflow.md) (external `moon.work` consumer & `moonbit-community/opentelemetry.mbt` -> Collector workflow)
 - [examples/queries.traceql](./examples/queries.traceql)
-- [tempo_conformance_test.mbt](./tempo_conformance_test.mbt) & [scripts/verify_conformance.mjs](./scripts/verify_conformance.mjs)
+- [tempo_conformance_test.mbt](./tempo_conformance_test.mbt), [coverage_audit_test.mbt](./coverage_audit_test.mbt), and [scripts/verify_conformance.mjs](./scripts/verify_conformance.mjs)
 
 ## Development & Verification Notes
 

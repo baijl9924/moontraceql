@@ -71,6 +71,10 @@ const I18N = {
       `${count} trace(s) matched · eval ${evalMs.toFixed(2)} ms / total ${totalMs.toFixed(2)} ms`,
     metricsMeta: (name, count, evalMs, totalMs) =>
       `snapshot · ${name} · ${count} series · eval ${evalMs.toFixed(2)} ms / total ${totalMs.toFixed(2)} ms`,
+    rangeMeta: (name, seriesCount, buckets, step, evalMs, totalMs) =>
+      `range (${step}) · ${name} · ${seriesCount} series x ${buckets} buckets · eval ${evalMs.toFixed(2)} ms / total ${totalMs.toFixed(2)} ms`,
+    findingRange: (name, seriesCount, buckets, step) =>
+      `Range metric ${name} produced ${seriesCount} series across ${buckets} time buckets (step ${step}).`,
     suggestionPrefix: "Suggestion: ",
     noNumericSamples: "No numeric samples",
     unattributedNote: (dur) => `Unattributed outside selected root: ${dur}`,
@@ -149,6 +153,10 @@ const I18N = {
       `命中 ${count} 条链路 · 求值 ${evalMs.toFixed(2)} ms / 总计 ${totalMs.toFixed(2)} ms`,
     metricsMeta: (name, count, evalMs, totalMs) =>
       `快照指标 · ${name} · ${count} 条序列 · 求值 ${evalMs.toFixed(2)} ms / 总计 ${totalMs.toFixed(2)} ms`,
+    rangeMeta: (name, seriesCount, buckets, step, evalMs, totalMs) =>
+      `区间指标 (${step}) · ${name} · ${seriesCount} 条序列 x ${buckets} 桶 · 求值 ${evalMs.toFixed(2)} ms / 总计 ${totalMs.toFixed(2)} ms`,
+    findingRange: (name, seriesCount, buckets, step) =>
+      `区间指标 ${name} 按 ${step} 步长生成 ${seriesCount} 条时间序列、共 ${buckets} 个时间桶。`,
     suggestionPrefix: "建议：",
     noNumericSamples: "无有效数值样本",
     unattributedNote: (dur) => `未归因时长（所选根节点之外）：${dur}`,
@@ -211,6 +219,13 @@ const PRESETS = [
     query: "{} | quantile_over_time(span:duration, 0.5, 0.95) by (resource.service.name)",
   },
   {
+    id: "range-count",
+    labelEn: "Range Trend (2s step)",
+    labelZh: "时间分桶趋势 (2s 步长)",
+    query: "{} | count_over_time() by (span:status)",
+    defaultStep: "2s",
+  },
+  {
     id: "linter-demo",
     labelEn: "Linter Anti-Patterns",
     labelZh: "Linter 静态查错演示",
@@ -218,11 +233,22 @@ const PRESETS = [
   },
 ];
 
+const SERIES_COLORS = [
+  "#0969da",
+  "#cf222e",
+  "#1a7f37",
+  "#8250df",
+  "#bf8700",
+  "#0d9488",
+];
+
 const state = {
   lang: "en",
   theme: "auto",
   otlpText: "",
   strictOtlp: false,
+  metricStep: "",
+  emptyPolicy: "auto",
   activePreset: "agent-guardrail",
   matchedIdsByTrace: {},
   waterfallCache: {},
@@ -335,6 +361,8 @@ function renderPresets() {
     btn.addEventListener("click", () => {
       state.activePreset = preset.id;
       document.getElementById("query-input").value = preset.query;
+      state.metricStep = preset.defaultStep || "";
+      syncRangeControlsUI();
       updatePresetPressedState();
       runCurrentQuery();
     });
@@ -407,8 +435,25 @@ function populateTraceSelectors(traces) {
   agentBtn.disabled = !(ids.includes("tr-agent-fast") && ids.includes("tr-agent-n-plus-one"));
 }
 
+function syncRangeControlsUI() {
+  const stepSel = document.getElementById("metric-step-select");
+  const emptySel = document.getElementById("metric-empty-select");
+  if (stepSel) stepSel.value = state.metricStep;
+  if (emptySel) {
+    emptySel.value = state.emptyPolicy;
+    emptySel.disabled = !state.metricStep;
+  }
+}
+
+function queryLooksLikeMetrics(q) {
+  return /\|\s*(rate|count_over_time|avg_over_time|min_over_time|max_over_time|sum_over_time|quantile_over_time|histogram_over_time)\s*\(/.test(
+    q,
+  );
+}
+
 function clearExecutionOutputsOnError(stage, diags) {
   document.getElementById("finding-banner").hidden = true;
+  document.getElementById("range-controls").hidden = true;
   document.getElementById("kpi-latency").textContent = "-";
   state.matchedIdsByTrace = {};
   state.waterfallCache = {};
@@ -528,6 +573,15 @@ function renderFindingBanner(analysis) {
     banner.hidden = false;
   } else if (res.kind === "metrics") {
     textEl.textContent = t("findingMetrics")(res.metric_name, res.series.length);
+    jumpBtn.hidden = true;
+    banner.hidden = false;
+  } else if (res.kind === "range_metrics") {
+    textEl.textContent = t("findingRange")(
+      res.metric_name,
+      res.series.length,
+      res.bucket_count,
+      res.step_formatted,
+    );
     jumpBtn.hidden = true;
     banner.hidden = false;
   } else {
@@ -752,6 +806,184 @@ function renderQueryOutput(analysis) {
         ]),
       );
     }
+  } else if (result.kind === "range_metrics") {
+    metaBadge.textContent = t("rangeMeta")(
+      result.metric_name,
+      result.series.length,
+      result.bucket_count,
+      result.step_formatted,
+      evalMs,
+      totalMs,
+    );
+    metaBadge.className = "badge badge-ok";
+
+    if (result.series.length === 0) {
+      container.appendChild(el("div", { className: "empty-state", textContent: t("noMatches") }));
+      return;
+    }
+
+    const chartWrap = el("div", { className: "range-chart-wrap" });
+    const legend = el("div", { className: "series-legend" });
+    const allVals = [];
+    for (const s of result.series) {
+      for (const pt of s.points) {
+        if (typeof pt.value === "number" && Number.isFinite(pt.value)) {
+          allVals.push(pt.value);
+        }
+      }
+    }
+    const maxVal = allVals.length > 0 ? Math.max(...allVals, 1) : 1;
+
+    const svgNS = "http://www.w3.org/2000/svg";
+    const w = 680;
+    const h = 210;
+    const padL = 56;
+    const padR = 20;
+    const padT = 18;
+    const padB = 34;
+    const plotW = w - padL - padR;
+    const plotH = h - padT - padB;
+
+    const svg = document.createElementNS(svgNS, "svg");
+    svg.setAttribute("viewBox", `0 0 ${w} ${h}`);
+    svg.setAttribute("role", "img");
+    svg.setAttribute("class", "range-svg");
+    const titleEl = document.createElementNS(svgNS, "title");
+    titleEl.textContent = `Time-bucketed ${result.metric_name} (${result.step_formatted} step, empty=${result.empty_policy})`;
+    svg.appendChild(titleEl);
+
+    const axis = document.createElementNS(svgNS, "path");
+    axis.setAttribute("d", `M ${padL} ${padT} V ${h - padB} H ${w - padR}`);
+    axis.setAttribute("stroke", "currentColor");
+    axis.setAttribute("stroke-opacity", "0.35");
+    axis.setAttribute("fill", "none");
+    svg.appendChild(axis);
+
+    const midY = padT + plotH / 2;
+    const grid = document.createElementNS(svgNS, "line");
+    grid.setAttribute("x1", String(padL));
+    grid.setAttribute("x2", String(w - padR));
+    grid.setAttribute("y1", String(midY));
+    grid.setAttribute("y2", String(midY));
+    grid.setAttribute("stroke", "currentColor");
+    grid.setAttribute("stroke-opacity", "0.14");
+    grid.setAttribute("stroke-dasharray", "4 4");
+    svg.appendChild(grid);
+
+    const bucketCount = Math.max(1, result.bucket_count);
+    const xFor = (idx) =>
+      bucketCount === 1 ? padL + plotW / 2 : padL + (idx / (bucketCount - 1)) * plotW;
+    const yFor = (val) => h - padB - Math.max(0, Math.min(1, val / maxVal)) * plotH;
+
+    const firstPts = result.series[0].points || [];
+    const tickStride = Math.max(1, Math.ceil(firstPts.length / 8));
+    for (let b = 0; b < firstPts.length; b += tickStride) {
+      const lbl = document.createElementNS(svgNS, "text");
+      lbl.setAttribute("x", xFor(b).toFixed(1));
+      lbl.setAttribute("y", String(h - 10));
+      lbl.setAttribute("text-anchor", "middle");
+      lbl.setAttribute("font-size", "11");
+      lbl.setAttribute("fill", "currentColor");
+      lbl.textContent = `+${firstPts[b].offset_formatted}`;
+      svg.appendChild(lbl);
+    }
+
+    const maxTickText = result.is_duration ? `${(maxVal / 1e6).toFixed(0)}ms` : maxVal.toFixed(1);
+    const yTopLbl = document.createElementNS(svgNS, "text");
+    yTopLbl.setAttribute("x", String(padL - 8));
+    yTopLbl.setAttribute("y", String(padT + 6));
+    yTopLbl.setAttribute("text-anchor", "end");
+    yTopLbl.setAttribute("font-size", "10");
+    yTopLbl.setAttribute("fill", "currentColor");
+    yTopLbl.textContent = maxTickText;
+    svg.appendChild(yTopLbl);
+
+    const yZeroLbl = document.createElementNS(svgNS, "text");
+    yZeroLbl.setAttribute("x", String(padL - 8));
+    yZeroLbl.setAttribute("y", String(h - padB + 4));
+    yZeroLbl.setAttribute("text-anchor", "end");
+    yZeroLbl.setAttribute("font-size", "10");
+    yZeroLbl.setAttribute("fill", "currentColor");
+    yZeroLbl.textContent = "0";
+    svg.appendChild(yZeroLbl);
+
+    for (let sIdx = 0; sIdx < result.series.length; sIdx += 1) {
+      const s = result.series[sIdx];
+      const color = SERIES_COLORS[sIdx % SERIES_COLORS.length];
+      const lblText =
+        Object.entries(s.labels || {})
+          .map(([k, v]) => `${k}=${v}`)
+          .join(", ") || "all spans";
+      const dot = el("span", { className: "series-dot" });
+      dot.style.backgroundColor = color;
+      legend.appendChild(
+        el("span", { className: "series-legend-item" }, [dot, el("span", { textContent: lblText })]),
+      );
+
+      // Break polylines cleanly across null-gap buckets
+      let segment = [];
+      const flushSegment = () => {
+        if (segment.length >= 2) {
+          const poly = document.createElementNS(svgNS, "polyline");
+          poly.setAttribute("points", segment.map((p) => `${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(" "));
+          poly.setAttribute("fill", "none");
+          poly.setAttribute("stroke", color);
+          poly.setAttribute("stroke-width", "2.2");
+          svg.appendChild(poly);
+        }
+        segment = [];
+      };
+      for (let b = 0; b < s.points.length; b += 1) {
+        const pt = s.points[b];
+        if (typeof pt.value === "number" && Number.isFinite(pt.value)) {
+          const cx = xFor(b);
+          const cy = yFor(pt.value);
+          segment.push({ x: cx, y: cy });
+          const circle = document.createElementNS(svgNS, "circle");
+          circle.setAttribute("cx", cx.toFixed(1));
+          circle.setAttribute("cy", cy.toFixed(1));
+          circle.setAttribute("r", "3.6");
+          circle.setAttribute("fill", color);
+          const ptTitle = document.createElementNS(svgNS, "title");
+          ptTitle.textContent = `${lblText} @ +${pt.offset_formatted}: ${pt.formatted_value} (n=${pt.sample_count}/${pt.matched_span_count})`;
+          circle.appendChild(ptTitle);
+          svg.appendChild(circle);
+        } else {
+          flushSegment();
+        }
+      }
+      flushSegment();
+    }
+
+    chartWrap.appendChild(legend);
+    chartWrap.appendChild(svg);
+    container.appendChild(chartWrap);
+
+    const headers = ["Series", "Bucket Offset", "Value", "Samples", "Matched Spans"];
+    const rowsData = [];
+    for (const s of result.series) {
+      const lblText =
+        Object.entries(s.labels || {})
+          .map(([k, v]) => `${k}="${v}"`)
+          .join(", ") || "{}";
+      for (const pt of s.points) {
+        rowsData.push([
+          el("span", { className: "mono", textContent: lblText }),
+          el("span", { className: "mono", textContent: `+${pt.offset_formatted}` }),
+          el("span", { className: "mono", textContent: pt.formatted_value }),
+          String(pt.sample_count),
+          String(pt.matched_span_count),
+        ]);
+      }
+    }
+    container.appendChild(
+      makeResponsiveTable(
+        "caption-range-buckets",
+        `Range TraceQL Metrics: ${result.metric_name} (step=${result.step_formatted}, empty=${result.empty_policy})`,
+        headers,
+        rowsData,
+      ),
+    );
   }
 }
 
@@ -1187,8 +1419,18 @@ function runCurrentQuery() {
     clearExecutionOutputsOnError("syntax", []);
     return;
   }
+  const isMetrics = queryLooksLikeMetrics(query);
+  const useRange = isMetrics && Boolean(state.metricStep);
   const analysis = JSON.parse(
-    engine.analyze_query_with_mode_json(state.otlpText, query, state.strictOtlp),
+    useRange
+      ? engine.analyze_range_query_json(
+          state.otlpText,
+          query,
+          state.metricStep,
+          state.emptyPolicy,
+          state.strictOtlp,
+        )
+      : engine.analyze_query_with_mode_json(state.otlpText, query, state.strictOtlp),
   );
   if (!analysis.ok) {
     errBanner.textContent = analysis.error;
@@ -1200,6 +1442,11 @@ function runCurrentQuery() {
   errBanner.hidden = true;
   state.lastExecutedQuery = query;
   state.lastAnalysis = analysis;
+  const showRangeControls =
+    analysis.result &&
+    (analysis.result.kind === "metrics" || analysis.result.kind === "range_metrics");
+  document.getElementById("range-controls").hidden = !showRangeControls;
+  syncRangeControlsUI();
   updateStoreKPIs(analysis.store_stats, analysis.eval_ms, analysis.total_ms);
   renderDiagnostics(analysis.diagnostics || []);
   renderFindingBanner(analysis);
@@ -1282,6 +1529,16 @@ function init() {
   runCurrentQuery();
 
   document.getElementById("btn-run").addEventListener("click", runCurrentQuery);
+  document.getElementById("metric-step-select").addEventListener("change", (ev) => {
+    state.metricStep = ev.target.value;
+    syncRangeControlsUI();
+    runCurrentQuery();
+  });
+  document.getElementById("metric-empty-select").addEventListener("change", (ev) => {
+    state.emptyPolicy = ev.target.value;
+    syncRangeControlsUI();
+    if (state.metricStep) runCurrentQuery();
+  });
   document.getElementById("btn-format").addEventListener("click", () => {
     const input = document.getElementById("query-input");
     const res = JSON.parse(engine.format_query_json(input.value));

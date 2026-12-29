@@ -296,6 +296,139 @@ pub fn analyze_query_with_mode_json(
 }
 
 ///|
+/// Evaluates a time-bucketed TraceQL range metrics query against the cached store.
+/// `step_str` accepts TraceQL duration literals (e.g. `"5s"`, `"10s"`, `"1m"`).
+/// `empty_policy_str` accepts `"auto"`, `"null"`, or `"zero"`.
+#export_name("analyze_range_query_json")
+pub fn analyze_range_query_json(
+  otlp_input : String,
+  query : String,
+  step_str : String,
+  empty_policy_str : String,
+  strict : Bool,
+) -> String {
+  let t_total = @bench.monotonic_clock_start()
+  let (store, parse_ms, cache_hit) = match
+    get_or_parse_store(otlp_input, strict) {
+    Ok(v) => v
+    Err(msg) =>
+      return j_obj([
+        ("ok", Json::boolean(false)),
+        ("stage", Json::string("otlp")),
+        ("error", Json::string(msg)),
+      ]).stringify()
+  }
+
+  let step_ns = match
+    (Ok(@tql.parse_duration_ns(step_str)) catch {
+      e => Err(Show::to_string(e))
+    }) {
+    Ok(ns) => ns
+    Err(msg) =>
+      return j_obj([
+        ("ok", Json::boolean(false)),
+        ("stage", Json::string("step")),
+        ("error", Json::string(msg)),
+        ("store_stats", @tql.store_stats_to_json(store)),
+      ]).stringify()
+  }
+
+  let empty_policy = match
+    @engine.EmptyBucketPolicy::from_str(empty_policy_str) {
+    Some(p) => p
+    None =>
+      return j_obj([
+        ("ok", Json::boolean(false)),
+        ("stage", Json::string("step")),
+        (
+          "error",
+          Json::string(
+            "Invalid empty bucket policy `\{empty_policy_str}` (expected `auto`, `null`, or `zero`)",
+          ),
+        ),
+        ("store_stats", @tql.store_stats_to_json(store)),
+      ]).stringify()
+  }
+
+  let parsed_query : Result[@ast.Query, String] = Ok(@tql.parse_query(query)) catch {
+    err => Err(Show::to_string(err))
+  }
+  let ast_query = match parsed_query {
+    Ok(q) => q
+    Err(msg) => {
+      let total_us = @bench.monotonic_clock_end(t_total)
+      return j_obj([
+        ("ok", Json::boolean(false)),
+        ("stage", Json::string("syntax")),
+        ("error", Json::string(msg)),
+        ("parse_ms", Json::number(round2(parse_ms))),
+        ("total_ms", Json::number(round2(total_us / 1000.0))),
+        ("cache_hit", Json::boolean(cache_hit)),
+        ("store_stats", @tql.store_stats_to_json(store)),
+      ]).stringify()
+    }
+  }
+
+  let formatted = @ast.format_query(ast_query)
+  let diags = @linter.lint(ast_query)
+  if @linter.has_errors(diags) {
+    let total_us = @bench.monotonic_clock_end(t_total)
+    return j_obj([
+      ("ok", Json::boolean(true)),
+      ("parse_ms", Json::number(round2(parse_ms))),
+      ("eval_ms", Json::number(0.0)),
+      ("total_ms", Json::number(round2(total_us / 1000.0))),
+      ("cache_hit", Json::boolean(cache_hit)),
+      ("formatted_query", Json::string(formatted)),
+      ("has_lint_errors", Json::boolean(true)),
+      ("diagnostics", @tql.diagnostics_to_json(diags)),
+      ("result", Json::null()),
+      ("waterfalls", Json::array([])),
+      ("store_stats", @tql.store_stats_to_json(store)),
+    ]).stringify()
+  }
+
+  let t_eval = @bench.monotonic_clock_start()
+  let range_res : Result[@engine.RangeMetricsResult, String] = Ok(
+    @engine.eval_range_metrics(store, ast_query, step_ns~, empty_policy~),
+  ) catch {
+    err => Err(Show::to_string(err))
+  }
+  let eval_us = @bench.monotonic_clock_end(t_eval)
+  let total_us = @bench.monotonic_clock_end(t_total)
+
+  match range_res {
+    Err(msg) =>
+      j_obj([
+        ("ok", Json::boolean(false)),
+        ("stage", Json::string("eval")),
+        ("error", Json::string(msg)),
+        ("parse_ms", Json::number(round2(parse_ms))),
+        ("eval_ms", Json::number(round2(eval_us / 1000.0))),
+        ("total_ms", Json::number(round2(total_us / 1000.0))),
+        ("cache_hit", Json::boolean(cache_hit)),
+        ("formatted_query", Json::string(formatted)),
+        ("diagnostics", @tql.diagnostics_to_json(diags)),
+        ("store_stats", @tql.store_stats_to_json(store)),
+      ]).stringify()
+    Ok(range_out) =>
+      j_obj([
+        ("ok", Json::boolean(true)),
+        ("parse_ms", Json::number(round2(parse_ms))),
+        ("eval_ms", Json::number(round2(eval_us / 1000.0))),
+        ("total_ms", Json::number(round2(total_us / 1000.0))),
+        ("cache_hit", Json::boolean(cache_hit)),
+        ("formatted_query", Json::string(formatted)),
+        ("has_lint_errors", Json::boolean(false)),
+        ("diagnostics", @tql.diagnostics_to_json(diags)),
+        ("result", @tql.range_metrics_to_json(range_out)),
+        ("waterfalls", Json::array([])),
+        ("store_stats", @tql.store_stats_to_json(store)),
+      ]).stringify()
+  }
+}
+
+///|
 /// Compares two traces using the default lenient OTLP ID policy.
 #export_name("diff_traces_json")
 pub fn diff_traces_json(

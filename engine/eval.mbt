@@ -364,7 +364,7 @@ fn compare_values(
       match (a, b) {
         (Duration(x), Duration(y)) => cmp_int64(op, x, y)
         (Int(x), Int(y)) => cmp_int64(op, x, y)
-        (Str(x), Str(y)) => cmp_int(op, x.compare(y), 0)
+        (Str(x), Str(y)) => cmp_int(op, lexical_compare_str(x, y), 0)
         _ =>
           match (a.as_number(), b.as_number()) {
             (Some(x), Some(y)) => cmp_double(op, x, y)
@@ -373,6 +373,24 @@ fn compare_values(
       }
     _ => false
   }
+}
+
+///|
+/// Lexicographical Unicode code-point comparison (MoonBit's `String::compare` is shortlex).
+fn lexical_compare_str(a : String, b : String) -> Int32 {
+  let ac = a.to_array()
+  let bc = b.to_array()
+  let min_len = if ac.length() < bc.length() {
+    ac.length()
+  } else {
+    bc.length()
+  }
+  for i = 0; i < min_len; i = i + 1 {
+    if ac[i] != bc[i] {
+      return if ac[i] < bc[i] { -1 } else { 1 }
+    }
+  }
+  ac.length().compare(bc.length())
 }
 
 ///|

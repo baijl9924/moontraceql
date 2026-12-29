@@ -14,6 +14,8 @@ pub fn diff_traces(@model.Trace, @model.Trace) -> TraceDiffReport
 
 pub fn eval(@model.TraceStore, @ast.Query) -> EvalOutput raise EvalError
 
+pub fn eval_range_metrics(@model.TraceStore, @ast.Query, step_ns~ : Int64, start_ns? : Int64?, end_ns? : Int64?, empty_policy? : EmptyBucketPolicy) -> RangeMetricsResult raise EvalError
+
 pub fn render_trace_diff(TraceDiffReport) -> String
 
 pub fn render_waterfall(@model.Trace, matched_span_ids? : Array[String], highlight_critical_path? : Bool, bar_width? : Int32) -> String
@@ -58,6 +60,15 @@ pub(all) struct CriticalPathSegment {
   total_time_ns : Int64
   pct_of_trace : Double
 }
+
+#derive(Eq, @debug.Debug)
+pub(all) enum EmptyBucketPolicy {
+  Auto
+  Null
+  Zero
+}
+pub fn EmptyBucketPolicy::from_str(String) -> Self?
+pub fn EmptyBucketPolicy::to_string(Self) -> String
 
 #derive(Eq, @debug.Debug)
 pub(all) enum EvalOutput {
@@ -115,6 +126,34 @@ pub(all) struct OperationDelta {
   baseline_errors : Int32
   candidate_errors : Int32
   status_tag : String
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct RangeBucketPoint {
+  timestamp_ns : Int64
+  end_ns : Int64
+  value : Double?
+  sample_count : Int32
+  matched_span_count : Int32
+  formatted_value : String
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct RangeMetricSeries {
+  labels : Array[(String, String)]
+  points : Array[RangeBucketPoint]
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct RangeMetricsResult {
+  metric_name : String
+  is_duration : Bool
+  start_ns : Int64
+  end_ns : Int64
+  step_ns : Int64
+  empty_policy : EmptyBucketPolicy
+  bucket_count : Int32
+  series : Array[RangeMetricSeries]
 }
 
 #derive(Eq, @debug.Debug)

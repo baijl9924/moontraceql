@@ -54,7 +54,9 @@ jobs:
           moon run cmd/main -- lint '{ span:status = error }'
           moon run --target js cmd/main -- stats --file examples/collector_export.ndjson --json
           moon run --target native cmd/cli -- stats --strict --file examples/otel_collector_strict.json --json
+          moon run --target native cmd/cli -- query --file examples/collector_export.ndjson --step 2s --json '{} | count_over_time() by (span:status)'
           moon run --target native cmd/cli -- diff --file examples/collector_export.ndjson tr-agent-fast tr-agent-n-plus-one
+          moon package --list
 
       - name: Build MoonBit JS browser engine and run ESM conformance suite
         run: |

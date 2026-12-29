@@ -392,6 +392,65 @@ pub fn eval_output_to_json(output : @engine.EvalOutput) -> Json {
 }
 
 ///|
+/// Serializes a time-bucketed `RangeMetricsResult` to structured JSON (`mode: "range"`).
+pub fn range_metrics_to_json(m : @engine.RangeMetricsResult) -> Json {
+  let series_items : Array[Json] = []
+  for i = 0; i < m.series.length(); i = i + 1 {
+    let s = m.series[i]
+    let lbls : Map[String, Json] = Map([])
+    for j = 0; j < s.labels.length(); j = j + 1 {
+      let (lk, lv) = s.labels[j]
+      lbls[lk] = Json::string(lv)
+    }
+    let pts : Array[Json] = []
+    for b = 0; b < s.points.length(); b = b + 1 {
+      let pt = s.points[b]
+      pts.push(
+        json_obj([
+          ("timestamp_ns", int64_to_json(pt.timestamp_ns)),
+          ("end_ns", int64_to_json(pt.end_ns)),
+          (
+            "offset_formatted",
+            Json::string(
+              @model.format_duration_ns(pt.timestamp_ns - m.start_ns),
+            ),
+          ),
+          (
+            "value",
+            match pt.value {
+              Some(v) => Json::number(v)
+              None => Json::null()
+            },
+          ),
+          ("formatted_value", Json::string(pt.formatted_value)),
+          ("sample_count", Json::number(pt.sample_count.to_double())),
+          (
+            "matched_span_count",
+            Json::number(pt.matched_span_count.to_double()),
+          ),
+        ]),
+      )
+    }
+    series_items.push(
+      json_obj([("labels", Json::object(lbls)), ("points", Json::array(pts))]),
+    )
+  }
+  json_obj([
+    ("kind", Json::string("range_metrics")),
+    ("mode", Json::string("range")),
+    ("metric_name", Json::string(m.metric_name)),
+    ("is_duration", Json::boolean(m.is_duration)),
+    ("start_ns", int64_to_json(m.start_ns)),
+    ("end_ns", int64_to_json(m.end_ns)),
+    ("step_ns", int64_to_json(m.step_ns)),
+    ("step_formatted", Json::string(@model.format_duration_ns(m.step_ns))),
+    ("empty_policy", Json::string(m.empty_policy.to_string())),
+    ("bucket_count", Json::number(m.bucket_count.to_double())),
+    ("series", Json::array(series_items)),
+  ])
+}
+
+///|
 /// Serializes a `TraceDiffReport` to structured JSON.
 pub fn trace_diff_to_json(report : @engine.TraceDiffReport) -> Json {
   let svc_items : Array[Json] = []

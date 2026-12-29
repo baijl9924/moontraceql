@@ -35,6 +35,25 @@ test "web bridge: inspect, cache hit, analyze, waterfall, format, diff, and ReDo
   assert_true(probe.contains("\"ok\":true"))
   assert_true(probe.contains("\"matched_positive\":true"))
   assert_true(probe.contains("\"matched_negative\":false"))
+
+  let ranged = @web.analyze_range_query_json(
+    data, "{} | count_over_time() by (span:status)", "2s", "auto", false,
+  )
+  assert_true(ranged.contains("\"ok\":true"))
+  assert_true(ranged.contains("\"mode\":\"range\""))
+  assert_true(ranged.contains("\"bucket_count\":7"))
+
+  let ranged_null = @web.analyze_range_query_json(
+    data, "{} | count_over_time()", "2s", "null", false,
+  )
+  assert_true(ranged_null.contains("\"ok\":true"))
+  assert_true(ranged_null.contains("\"value\":null"))
+
+  let bad_step = @web.analyze_range_query_json(
+    data, "{} | rate()", "nope", "auto", false,
+  )
+  assert_true(bad_step.contains("\"ok\":false"))
+  assert_true(bad_step.contains("\"stage\":\"step\""))
 }
 
 ///|

@@ -104,6 +104,111 @@ pub fn execute_unchecked(
 }
 
 ///|
+/// Parses a TraceQL duration literal string (such as `"500ms"`, `"1s"`, `"1m30s"`)
+/// into nanoseconds using the TraceQL lexer.
+pub fn parse_duration_ns(raw : String) -> Int64 raise @parser.ParseError {
+  let tokens = @lexer.tokenize(raw) catch {
+    err => raise @parser.LexFailure(err, raw)
+  }
+  if tokens.length() == 2 {
+    match (tokens[0].kind, tokens[1].kind) {
+      (DurationLit(ns), Eof) => return ns
+      _ => ()
+    }
+  }
+  raise @parser.SyntaxError(
+    "Expected a positive duration literal such as `500ms`, `1s`, or `1m`",
+    tokens[0].span,
+    raw,
+  )
+}
+
+///|
+/// Compiles, validates, and evaluates a time-bucketed TraceQL range metrics query.
+pub fn execute_range(
+  store : @model.TraceStore,
+  query_source : String,
+  step_ns~ : Int64,
+  start_ns~ : Int64? = None,
+  end_ns~ : Int64? = None,
+  empty_policy~ : @engine.EmptyBucketPolicy = Auto,
+) -> @engine.RangeMetricsResult raise QueryError {
+  let query = @parser.parse(query_source) catch { e => raise ParseFailure(e) }
+  let diags = @linter.lint(query)
+  if @linter.has_errors(diags) {
+    raise ValidationFailure(diags)
+  }
+  @engine.eval_range_metrics(
+    store,
+    query,
+    step_ns~,
+    start_ns~,
+    end_ns~,
+    empty_policy~,
+  ) catch {
+    e => raise EvalFailure(e)
+  }
+}
+
+///|
+/// Formats a `RangeMetricsResult` into readable terminal text with an ASCII sparkline.
+pub fn render_range_metrics(result : @engine.RangeMetricsResult) -> String {
+  let buf = StringBuilder()
+  buf.write_string(
+    "Metric (range): \{result.metric_name} (series=\{result.series.length()}, buckets=\{result.bucket_count}, step=\{@model.format_duration_ns(result.step_ns)}, empty=\{result.empty_policy.to_string()}):\n",
+  )
+  let bars : Array[Char] = ['.', ':', '-', '=', '+', '*', '#', '@']
+  for i = 0; i < result.series.length(); i = i + 1 {
+    let s = result.series[i]
+    let lbl = StringBuilder()
+    lbl.write_char('{')
+    for j = 0; j < s.labels.length(); j = j + 1 {
+      if j > 0 {
+        lbl.write_string(", ")
+      }
+      let (k, v) = s.labels[j]
+      lbl.write_string("\{k}=\"\{v}\"")
+    }
+    lbl.write_char('}')
+    let mut max_v = 0.0
+    for b = 0; b < s.points.length(); b = b + 1 {
+      match s.points[b].value {
+        Some(v) if v > max_v => max_v = v
+        _ => ()
+      }
+    }
+    let spark = StringBuilder()
+    for b = 0; b < s.points.length(); b = b + 1 {
+      match s.points[b].value {
+        None => spark.write_char('_')
+        Some(v) =>
+          if max_v <= 0.0 || v <= 0.0 {
+            spark.write_char('.')
+          } else {
+            let idx_f = (v / max_v * (bars.length() - 1).to_double()).round()
+            let mut idx = idx_f.to_int()
+            if idx < 0 {
+              idx = 0
+            } else if idx >= bars.length() {
+              idx = bars.length() - 1
+            }
+            spark.write_char(bars[idx])
+          }
+      }
+    }
+    buf.write_string("  \{lbl.to_string()} [\{spark.to_string()}]\n")
+    for b = 0; b < s.points.length(); b = b + 1 {
+      let pt = s.points[b]
+      let rel = @model.format_duration_ns(pt.timestamp_ns - result.start_ns)
+      buf.write_string(
+        "      +\{rel}: \{pt.formatted_value} (samples=\{pt.sample_count}/\{pt.matched_span_count})\n",
+      )
+    }
+  }
+  buf.to_string()
+}
+
+///|
 /// One-shot convenience helper: decodes OTLP/JSON traces and evaluates a TraceQL v2 query.
 pub fn query_otlp(
   otlp_json : String,
