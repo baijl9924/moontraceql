@@ -26,7 +26,7 @@ test "tokenize basic spanset with durations and regex" {
 ///|
 test "tokenize compound durations, hex, floats, and intrinsics with colons" {
   let toks = @lexer.tokenize(
-    "1m30s 1.5s 500ns 200us 0xff 2.5e-2 event:name 1. 0. 1.e2",
+    "1m30s 1.5s 500ns 200us 0xff 2.5e-2 event:name 1. 0. 1.e2 .5 .95 .5s",
   )
   assert_eq(toks[0].kind, DurationLit(90_000_000_000L))
   assert_eq(toks[1].kind, DurationLit(1_500_000_000L))
@@ -38,6 +38,9 @@ test "tokenize compound durations, hex, floats, and intrinsics with colons" {
   assert_eq(toks[7].kind, FloatLit(1.0))
   assert_eq(toks[8].kind, FloatLit(0.0))
   assert_eq(toks[9].kind, FloatLit(100.0))
+  assert_eq(toks[10].kind, FloatLit(0.5))
+  assert_eq(toks[11].kind, FloatLit(0.95))
+  assert_eq(toks[12].kind, DurationLit(500_000_000L))
 }
 
 ///|

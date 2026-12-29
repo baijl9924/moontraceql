@@ -249,9 +249,11 @@ fn Lexer::read_unit(self : Lexer) -> (String, Double)? {
 fn Lexer::read_number_segment(self : Lexer) -> (String, Bool) {
   let buf = StringBuilder()
   let mut is_float = false
+  let mut int_digits = 0
   while true {
     match self.peek() {
       Some(c) if is_digit(c) => {
+        int_digits = int_digits + 1
         buf.write_char(c)
         ignore(self.advance())
       }
@@ -260,6 +262,9 @@ fn Lexer::read_number_segment(self : Lexer) -> (String, Bool) {
   }
   if self.peek() == Some('.') {
     is_float = true
+    if int_digits == 0 {
+      buf.write_char('0')
+    }
     buf.write_char('.')
     ignore(self.advance())
     let mut frac_digits = 0
@@ -486,13 +491,17 @@ pub fn tokenize(input : String) -> Array[Token] raise LexError {
           span: SourceSpan::new(start, lex.pos, line, col),
         })
       }
-      Some('.') => {
-        ignore(lex.advance())
-        tokens.push({
-          kind: Dot,
-          span: SourceSpan::new(start, lex.pos, line, col),
-        })
-      }
+      Some('.') =>
+        match lex.peek_at(1) {
+          Some(d) if is_digit(d) => tokens.push(lex.read_number_or_duration())
+          _ => {
+            ignore(lex.advance())
+            tokens.push({
+              kind: Dot,
+              span: SourceSpan::new(start, lex.pos, line, col),
+            })
+          }
+        }
       Some('+') => {
         ignore(lex.advance())
         tokens.push({

@@ -181,12 +181,22 @@ pub fn format_duration_exact(ns : Int64) -> String {
 }
 
 ///|
-/// Formats an `AttrValue` as a TraceQL literal without losing precision.
+fn format_float_literal(f : Double) -> String {
+  let s = f.to_string()
+  if s.contains(".") || s.contains("e") || s.contains("E") {
+    s
+  } else {
+    "\{s}.0"
+  }
+}
+
+///|
+/// Formats an `AttrValue` as a TraceQL literal while preserving float literal type.
 pub fn format_literal(val : @model.AttrValue) -> String {
   match val {
     Str(s) => escape_string_lit(s)
     Int(i) => i.to_string()
-    Float(f) => f.to_string()
+    Float(f) => format_float_literal(f)
     Bool(b) => if b { "true" } else { "false" }
     Duration(ns) => format_duration_exact(ns)
     Status(st) => st.to_string()
