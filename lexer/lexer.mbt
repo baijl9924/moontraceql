@@ -259,22 +259,22 @@ fn Lexer::read_number_segment(self : Lexer) -> (String, Bool) {
     }
   }
   if self.peek() == Some('.') {
-    match self.peek_at(1) {
-      Some(c) if is_digit(c) => {
-        is_float = true
-        buf.write_char('.')
-        ignore(self.advance())
-        while true {
-          match self.peek() {
-            Some(d) if is_digit(d) => {
-              buf.write_char(d)
-              ignore(self.advance())
-            }
-            _ => break
-          }
+    is_float = true
+    buf.write_char('.')
+    ignore(self.advance())
+    let mut frac_digits = 0
+    while true {
+      match self.peek() {
+        Some(d) if is_digit(d) => {
+          frac_digits = frac_digits + 1
+          buf.write_char(d)
+          ignore(self.advance())
         }
+        _ => break
       }
-      _ => ()
+    }
+    if frac_digits == 0 {
+      buf.write_char('0')
     }
   }
   (buf.to_string(), is_float)
