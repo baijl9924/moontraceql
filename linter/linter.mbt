@@ -53,6 +53,7 @@ priv enum StaticType {
   TNumber
   TBool
   TNil
+  TParent
   TUnknown
 }
 
@@ -63,6 +64,7 @@ fn intrinsic_type(intr : @ast.Intrinsic) -> StaticType {
     Name
     | StatusMessage
     | SpanId
+    | ParentId
     | TraceId
     | RootName
     | RootServiceName
@@ -73,8 +75,8 @@ fn intrinsic_type(intr : @ast.Intrinsic) -> StaticType {
     | InstrumentationVersion => TString
     Status => TStatus
     Kind => TKind
-    NestedSetLeft | NestedSetRight | ChildCount => TInt
-    Parent => TUnknown
+    NestedSetLeft | NestedSetRight | NestedSetParent | ChildCount => TInt
+    Parent => TParent
   }
 }
 
@@ -98,6 +100,41 @@ fn attr_type(attr : @ast.AttributeRef) -> StaticType {
   match attr {
     IntrinsicRef(i) | ParentIntrinsic(i) => intrinsic_type(i)
     ScopedAttr(_, _) | ParentScopedAttr(_, _) => TUnknown
+  }
+}
+
+///|
+fn is_numeric_strict(t : StaticType) -> Bool {
+  match t {
+    TDuration | TInt | TNumber => true
+    _ => false
+  }
+}
+
+///|
+fn is_numeric_type(t : StaticType) -> Bool {
+  match t {
+    TDuration | TInt | TNumber | TUnknown => true
+    _ => false
+  }
+}
+
+///|
+fn is_bool_type(t : StaticType) -> Bool {
+  match t {
+    TBool | TUnknown => true
+    _ => false
+  }
+}
+
+///|
+fn field_references_span(expr : @ast.FieldExpr) -> Bool {
+  match expr {
+    Empty | Literal(_) => false
+    Attr(_) => true
+    Unary(_, inner) => field_references_span(inner)
+    Binary(_, lhs, rhs) =>
+      field_references_span(lhs) || field_references_span(rhs)
   }
 }
 
@@ -136,18 +173,62 @@ fn expr_type(expr : @ast.FieldExpr) -> StaticType {
 }
 
 ///|
-fn types_compatible_for_cmp(a : StaticType, b : StaticType) -> Bool {
-  match (a, b) {
-    (TUnknown, _) | (_, TUnknown) | (TNil, _) | (_, TNil) => true
-    (TInt, TNumber) | (TNumber, TInt) => true
-    (TDuration, TDuration)
-    | (TString, TString)
-    | (TStatus, TStatus)
-    | (TKind, TKind)
-    | (TInt, TInt)
-    | (TNumber, TNumber)
-    | (TBool, TBool) => true
-    _ => false
+fn scalar_expr_type(expr : @ast.ScalarExpr) -> StaticType {
+  match expr {
+    ScalarLiteral(v) => literal_type(v)
+    AggregateExpr(Count, _) => TInt
+    AggregateExpr(_, Some(fe)) => expr_type(fe)
+    AggregateExpr(_, None) => TNumber
+    ScalarPipeline(_, Count, _, _) => TInt
+    ScalarPipeline(_, _, Some(fe), _) => expr_type(fe)
+    ScalarPipeline(_, _, None, _) => TNumber
+    ScalarBinary(_, lhs, rhs) => {
+      let lt = scalar_expr_type(lhs)
+      let rt = scalar_expr_type(rhs)
+      match (lt, rt) {
+        (TDuration, _) | (_, TDuration) => TDuration
+        (TInt, TInt) => TInt
+        _ => TNumber
+      }
+    }
+  }
+}
+
+///|
+fn types_compatible_for_op(
+  op : @ast.BinaryOp,
+  a : StaticType,
+  b : StaticType,
+) -> Bool {
+  match op {
+    And | Or => is_bool_type(a) && is_bool_type(b)
+    Add | Sub | Mul | Div | Mod | Pow =>
+      is_numeric_type(a) && is_numeric_type(b)
+    Eq | NotEq =>
+      match (a, b) {
+        (TUnknown, _) | (_, TUnknown) | (TNil, _) | (_, TNil) => true
+        (TParent, TString) | (TString, TParent) | (TParent, TParent) => true
+        (TDuration, TDuration)
+        | (TString, TString)
+        | (TStatus, TStatus)
+        | (TKind, TKind)
+        | (TInt, TInt)
+        | (TNumber, TNumber)
+        | (TBool, TBool) => true
+        _ => is_numeric_strict(a) && is_numeric_strict(b)
+      }
+    Lt | LtEq | Gt | GtEq =>
+      match (a, b) {
+        (TUnknown, TString) | (TString, TUnknown) | (TString, TString) => true
+        (TUnknown, TUnknown) => true
+        (TUnknown, x) | (x, TUnknown) => is_numeric_strict(x)
+        _ => is_numeric_strict(a) && is_numeric_strict(b)
+      }
+    RegexEq | NotRegexEq =>
+      match (a, b) {
+        (TString | TUnknown, TString | TUnknown) => true
+        _ => false
+      }
   }
 }
 
@@ -163,14 +244,6 @@ fn suggest_scope_for_unscoped(key : String) -> String {
     "resource.\{key}"
   } else {
     "span.\{key}"
-  }
-}
-
-///|
-fn is_numeric_type(t : StaticType) -> Bool {
-  match t {
-    TDuration | TInt | TNumber | TUnknown => true
-    _ => false
   }
 }
 
@@ -217,7 +290,32 @@ fn lint_field_expr(
     Empty => ()
     Literal(_) => ()
     Attr(a) => lint_attr(a, span, diags)
-    Unary(_, inner) => lint_field_expr(inner, span, diags)
+    Unary(Not, inner) => {
+      lint_field_expr(inner, span, diags)
+      let it = expr_type(inner)
+      if !is_bool_type(it) {
+        diags.push({
+          severity: Error,
+          code: "E003",
+          message: "Logical negation `!` requires a boolean operand, got `\{@ast.format_field_expr(inner)}`",
+          span,
+          suggestion: None,
+        })
+      }
+    }
+    Unary(Neg, inner) => {
+      lint_field_expr(inner, span, diags)
+      let it = expr_type(inner)
+      if !is_numeric_type(it) {
+        diags.push({
+          severity: Error,
+          code: "E003",
+          message: "Unary `-` requires a numeric or duration operand, got `\{@ast.format_field_expr(inner)}`",
+          span,
+          suggestion: None,
+        })
+      }
+    }
     Binary(op, lhs, rhs) => {
       lint_field_expr(lhs, span, diags)
       lint_field_expr(rhs, span, diags)
@@ -241,7 +339,17 @@ fn lint_field_expr(
 
       // Regex validation & simplification
       match op {
-        RegexEq | NotRegexEq =>
+        RegexEq | NotRegexEq => {
+          let lt = expr_type(lhs)
+          if !(lt is (TString | TUnknown)) {
+            diags.push({
+              severity: Error,
+              code: "E003",
+              message: "Left-hand side of regex operator must be a string expression, got `\{@ast.format_field_expr(lhs)}`",
+              span,
+              suggestion: None,
+            })
+          }
           match rhs {
             Literal(Str(pat)) =>
               if pat == ".*" {
@@ -279,6 +387,7 @@ fn lint_field_expr(
                     }
                 }
               }
+            Attr(a) if attr_type(a) is (TString | TUnknown) => ()
             _ =>
               diags.push({
                 severity: Error,
@@ -288,20 +397,123 @@ fn lint_field_expr(
                 suggestion: None,
               })
           }
-        Eq | NotEq | Lt | LtEq | Gt | GtEq => {
+        }
+        _ => {
           let lt = expr_type(lhs)
           let rt = expr_type(rhs)
-          if !types_compatible_for_cmp(lt, rt) {
+          if !types_compatible_for_op(op, lt, rt) {
             diags.push({
               severity: Error,
               code: "E003",
-              message: "Incompatible types in comparison `\{@ast.format_field_expr(lhs)} \{@ast.format_binary_op(op)} \{@ast.format_field_expr(rhs)}`",
+              message: "Incompatible types in expression `\{@ast.format_field_expr(lhs)} \{@ast.format_binary_op(op)} \{@ast.format_field_expr(rhs)}`",
               span,
               suggestion: None,
             })
           }
         }
-        _ => ()
+      }
+    }
+  }
+}
+
+///|
+fn lint_spanset_filter_root(
+  field_expr : @ast.FieldExpr,
+  span : @lexer.SourceSpan,
+  diags : Array[Diagnostic],
+  warn_empty : Bool,
+) -> Unit {
+  match field_expr {
+    Empty =>
+      if warn_empty {
+        diags.push({
+          severity: Warning,
+          code: "W001",
+          message: "Empty selector `{}` matches every span in every trace",
+          span,
+          suggestion: Some(
+            "Filter by `resource.service.name` or `status` to narrow the search",
+          ),
+        })
+      }
+    _ => {
+      lint_field_expr(field_expr, span, diags)
+      let t = expr_type(field_expr)
+      if !is_bool_type(t) {
+        diags.push({
+          severity: Error,
+          code: "E003",
+          message: "Span filter expression must resolve to a boolean, got `\{@ast.format_field_expr(field_expr)}`",
+          span,
+          suggestion: None,
+        })
+      }
+    }
+  }
+}
+
+///|
+fn lint_aggregate_arg(
+  func : @ast.AggregateFunc,
+  expr_opt : @ast.FieldExpr?,
+  span : @lexer.SourceSpan,
+  diags : Array[Diagnostic],
+) -> Unit {
+  match (func, expr_opt) {
+    (Count, _) => ()
+    (_, Some(fe)) => {
+      lint_field_expr(fe, span, diags)
+      let t = expr_type(fe)
+      if !is_numeric_type(t) {
+        diags.push({
+          severity: Error,
+          code: "E006",
+          message: "Numeric aggregate applied to non-numeric expression `\{@ast.format_field_expr(fe)}`",
+          span,
+          suggestion: None,
+        })
+      }
+      if !field_references_span(fe) {
+        diags.push({
+          severity: Error,
+          code: "E006",
+          message: "Aggregate expression `\{@ast.format_field_expr(fe)}` must reference at least one span attribute or intrinsic",
+          span,
+          suggestion: None,
+        })
+      }
+    }
+    (_, None) => ()
+  }
+}
+
+///|
+fn lint_scalar_expr(
+  expr : @ast.ScalarExpr,
+  span : @lexer.SourceSpan,
+  diags : Array[Diagnostic],
+) -> Unit {
+  match expr {
+    ScalarLiteral(_) => ()
+    AggregateExpr(func, expr_opt) =>
+      lint_aggregate_arg(func, expr_opt, span, diags)
+    ScalarPipeline(stages, func, expr_opt, sp) => {
+      lint_pipeline_stages(stages, diags, allow_metrics=false)
+      lint_aggregate_arg(func, expr_opt, sp, diags)
+    }
+    ScalarBinary(op, lhs, rhs) => {
+      lint_scalar_expr(lhs, span, diags)
+      lint_scalar_expr(rhs, span, diags)
+      let lt = scalar_expr_type(lhs)
+      let rt = scalar_expr_type(rhs)
+      if !types_compatible_for_op(op, lt, rt) {
+        diags.push({
+          severity: Error,
+          code: "E003",
+          message: "Incompatible types in scalar expression `\{@ast.format_scalar_expr(lhs)} \{@ast.format_binary_op(op)} \{@ast.format_scalar_expr(rhs)}`",
+          span,
+          suggestion: None,
+        })
       }
     }
   }
@@ -311,6 +523,7 @@ fn lint_field_expr(
 fn count_descendant_depth(expr : @ast.SpansetExpr) -> Int32 {
   match expr {
     Selector(_, _) => 0
+    PipelineExpr(_, _) => 0
     BinarySpanset(Descendant | UnionDescendant, l, r, _) =>
       1 + count_descendant_depth(l) + count_descendant_depth(r)
     BinarySpanset(_, l, r, _) =>
@@ -321,17 +534,10 @@ fn count_descendant_depth(expr : @ast.SpansetExpr) -> Int32 {
 ///|
 fn lint_spanset(expr : @ast.SpansetExpr, diags : Array[Diagnostic]) -> Unit {
   match expr {
-    Selector(Empty, span) =>
-      diags.push({
-        severity: Warning,
-        code: "W001",
-        message: "Empty selector `{}` matches every span in every trace",
-        span,
-        suggestion: Some(
-          "Filter by `resource.service.name` or `status` to narrow the search",
-        ),
-      })
-    Selector(field_expr, span) => lint_field_expr(field_expr, span, diags)
+    Selector(field_expr, span) =>
+      lint_spanset_filter_root(field_expr, span, diags, true)
+    PipelineExpr(stages, _) =>
+      lint_pipeline_stages(stages, diags, allow_metrics=false)
     BinarySpanset(_, lhs, rhs, _) => {
       lint_spanset(lhs, diags)
       lint_spanset(rhs, diags)
@@ -340,155 +546,228 @@ fn lint_spanset(expr : @ast.SpansetExpr, diags : Array[Diagnostic]) -> Unit {
 }
 
 ///|
-/// Runs static semantic checks and performance lints on a parsed TraceQL query.
-pub fn lint(query : @ast.Query) -> Array[Diagnostic] {
-  let diags : Array[Diagnostic] = []
-  lint_spanset(query.spanset, diags)
-
-  if count_descendant_depth(query.spanset) >= 2 {
-    let sp = match query.spanset {
-      Selector(_, s) | BinarySpanset(_, _, _, s) => s
-    }
-    diags.push({
-      severity: Warning,
-      code: "W006",
-      message: "Chaining multiple `>>` descendant operators can be expensive on deep traces",
-      span: sp,
-      suggestion: Some(
-        "Use direct child `>` when exact parent-child depth is known",
-      ),
-    })
-  }
-
+fn lint_pipeline_stages(
+  stages : Array[@ast.PipelineStage],
+  diags : Array[Diagnostic],
+  allow_metrics~ : Bool,
+) -> Unit {
   let mut saw_metrics = false
-  for i = 0; i < query.pipeline.length(); i = i + 1 {
-    let stage = query.pipeline[i]
+  let mut saw_compare = false
+  let mut saw_second_stage = false
+  for i = 0; i < stages.length(); i = i + 1 {
+    let stage = stages[i]
     let stage_span = match stage {
-      Select(_, s)
+      SpansetStage(_, s)
+      | Select(_, s)
       | Coalesce(s)
       | By(_, s)
-      | AggregateFilter(_, _, _, _, s)
-      | MetricsOp(_, _, _, s) => s
-    }
-    if saw_metrics {
-      diags.push({
-        severity: Error,
-        code: "E005",
-        message: "Pipeline stage cannot follow a terminal TraceQL metrics stage",
-        span: stage_span,
-        suggestion: None,
-      })
+      | ScalarFilter(_, _, _, s)
+      | MetricsOp(_, _, _, s)
+      | MetricsSecondStage(_, _, s) => s
     }
     match stage {
-      Select(attrs, span) => {
-        let seen : Map[String, Bool] = Map([])
-        for j = 0; j < attrs.length(); j = j + 1 {
-          lint_attr(attrs[j], span, diags)
-          let key = @ast.format_attr_ref(attrs[j])
-          if seen.contains(key) {
-            diags.push({
-              severity: Warning,
-              code: "W005",
-              message: "Duplicate attribute `\{key}` in `select(...)`",
-              span,
-              suggestion: Some("Remove the duplicate entry"),
-            })
-          } else {
-            seen[key] = true
-          }
+      MetricsSecondStage(op, limit, span) => {
+        if !allow_metrics || !saw_metrics || saw_second_stage {
+          diags.push({
+            severity: Error,
+            code: "E005",
+            message: "Second-stage metrics function must immediately follow a first-stage metrics function",
+            span,
+            suggestion: None,
+          })
+        } else if saw_compare {
+          diags.push({
+            severity: Error,
+            code: "E005",
+            message: "`compare()` cannot be used with second-stage functions (`topk` / `bottomk`)",
+            span,
+            suggestion: None,
+          })
         }
+        if limit <= 0 {
+          let fname = match op {
+            TopK => "topk"
+            BottomK => "bottomk"
+          }
+          diags.push({
+            severity: Error,
+            code: "E004",
+            message: "`\{fname}` limit must be greater than 0, got \{limit}",
+            span,
+            suggestion: Some("Pass a positive integer limit such as 5 or 10"),
+          })
+        }
+        saw_second_stage = true
       }
-      Coalesce(_) => ()
-      By(attr, span) => lint_attr(attr, span, diags)
-      AggregateFilter(func, attr_opt, _, rhs_val, span) =>
-        match attr_opt {
-          Some(attr) => {
-            lint_attr(attr, span, diags)
-            let t = attr_type(attr)
-            if !is_numeric_type(t) {
+      _ => {
+        if saw_metrics {
+          diags.push({
+            severity: Error,
+            code: "E005",
+            message: "Pipeline stage cannot follow a terminal TraceQL metrics stage",
+            span: stage_span,
+            suggestion: None,
+          })
+        }
+        match stage {
+          SpansetStage(expr, _) => lint_spanset(expr, diags)
+          Select(attrs, span) => {
+            let seen : Map[String, Bool] = Map([])
+            for j = 0; j < attrs.length(); j = j + 1 {
+              lint_attr(attrs[j], span, diags)
+              let key = @ast.format_attr_ref(attrs[j])
+              if seen.contains(key) {
+                diags.push({
+                  severity: Warning,
+                  code: "W005",
+                  message: "Duplicate attribute `\{key}` in `select(...)`",
+                  span,
+                  suggestion: Some("Remove the duplicate entry"),
+                })
+              } else {
+                seen[key] = true
+              }
+            }
+          }
+          Coalesce(_) => ()
+          By(expr, span) => {
+            lint_field_expr(expr, span, diags)
+            if !field_references_span(expr) {
               diags.push({
                 severity: Error,
                 code: "E006",
-                message: "Numeric aggregate applied to non-numeric attribute `\{@ast.format_attr_ref(attr)}`",
-                span,
-                suggestion: None,
-              })
-            }
-            let rt = literal_type(rhs_val)
-            if !types_compatible_for_cmp(t, rt) {
-              diags.push({
-                severity: Error,
-                code: "E003",
-                message: "Aggregate threshold type does not match `\{@ast.format_attr_ref(attr)}`",
+                message: "Grouping expression `by(\{@ast.format_field_expr(expr)})` must reference at least one span attribute or intrinsic",
                 span,
                 suggestion: None,
               })
             }
           }
-          None =>
-            match func {
-              Count =>
-                if !is_numeric_type(literal_type(rhs_val)) {
+          ScalarFilter(op, lhs, rhs, span) => {
+            lint_scalar_expr(lhs, span, diags)
+            lint_scalar_expr(rhs, span, diags)
+            let lt = scalar_expr_type(lhs)
+            let rt = scalar_expr_type(rhs)
+            if !types_compatible_for_op(op, lt, rt) {
+              diags.push({
+                severity: Error,
+                code: "E003",
+                message: "Incompatible types in scalar filter `\{@ast.format_scalar_expr(lhs)} \{@ast.format_binary_op(op)} \{@ast.format_scalar_expr(rhs)}`",
+                span,
+                suggestion: None,
+              })
+            }
+          }
+          MetricsOp(mfunc, attr_opt, group_by, span) => {
+            if !allow_metrics {
+              diags.push({
+                severity: Error,
+                code: "E005",
+                message: "Metrics stages are not allowed inside nested spanset pipelines",
+                span,
+                suggestion: None,
+              })
+            }
+            saw_metrics = true
+            match mfunc {
+              QuantileOverTime(qs) =>
+                if qs.length() == 0 {
                   diags.push({
                     severity: Error,
-                    code: "E003",
-                    message: "`count()` must be compared against a numeric literal",
+                    code: "E004",
+                    message: "`quantile_over_time` requires at least one quantile parameter in [0.0, 1.0]",
+                    span,
+                    suggestion: Some("Use a value such as 0.5, 0.95, or 0.99"),
+                  })
+                } else {
+                  for k = 0; k < qs.length(); k = k + 1 {
+                    let p = qs[k]
+                    if !(p >= 0.0 && p <= 1.0) {
+                      diags.push({
+                        severity: Error,
+                        code: "E004",
+                        message: "Quantile parameter `\{p}` must be in range [0.0, 1.0]",
+                        span,
+                        suggestion: Some(
+                          "Use a value such as 0.5, 0.95, or 0.99",
+                        ),
+                      })
+                    }
+                  }
+                }
+              Compare(filter_expr, top_n, start_ns, end_ns) => {
+                saw_compare = true
+                lint_spanset_filter_root(filter_expr, span, diags, false)
+                if top_n <= 0 {
+                  diags.push({
+                    severity: Error,
+                    code: "E004",
+                    message: "`compare()` topN must be greater than 0, got \{top_n}",
                     span,
                     suggestion: None,
                   })
                 }
+                if start_ns != 0L || end_ns != 0L {
+                  if start_ns <= 0L || end_ns <= 0L || end_ns <= start_ns {
+                    diags.push({
+                      severity: Error,
+                      code: "E004",
+                      message: "`compare()` timestamps must be positive with end > start",
+                      span,
+                      suggestion: None,
+                    })
+                  }
+                }
+              }
               _ => ()
             }
-        }
-      MetricsOp(mfunc, attr_opt, group_by, span) => {
-        saw_metrics = true
-        match mfunc {
-          QuantileOverTime(qs) =>
-            if qs.length() == 0 {
-              diags.push({
-                severity: Error,
-                code: "E004",
-                message: "`quantile_over_time` requires at least one quantile parameter in [0.0, 1.0]",
-                span,
-                suggestion: Some("Use a value such as 0.5, 0.95, or 0.99"),
-              })
-            } else {
-              for k = 0; k < qs.length(); k = k + 1 {
-                let p = qs[k]
-                if !(p >= 0.0 && p <= 1.0) {
+            match attr_opt {
+              Some(attr) => {
+                lint_attr(attr, span, diags)
+                if !is_numeric_type(attr_type(attr)) {
                   diags.push({
                     severity: Error,
-                    code: "E004",
-                    message: "Quantile parameter `\{p}` must be in range [0.0, 1.0]",
+                    code: "E006",
+                    message: "Metric aggregation requires a numeric or duration attribute, got `\{@ast.format_attr_ref(attr)}`",
                     span,
-                    suggestion: Some("Use a value such as 0.5, 0.95, or 0.99"),
+                    suggestion: None,
                   })
                 }
               }
+              None => ()
             }
-          _ => ()
-        }
-        match attr_opt {
-          Some(attr) => {
-            lint_attr(attr, span, diags)
-            if !is_numeric_type(attr_type(attr)) {
-              diags.push({
-                severity: Error,
-                code: "E006",
-                message: "Metric aggregation requires a numeric or duration attribute, got `\{@ast.format_attr_ref(attr)}`",
-                span,
-                suggestion: None,
-              })
+            for j = 0; j < group_by.length(); j = j + 1 {
+              lint_attr(group_by[j], span, diags)
             }
           }
-          None => ()
-        }
-        for j = 0; j < group_by.length(); j = j + 1 {
-          lint_attr(group_by[j], span, diags)
+          MetricsSecondStage(_, _, _) => ()
         }
       }
     }
   }
+}
+
+///|
+/// Runs static semantic checks and performance lints on a parsed TraceQL query.
+pub fn lint(query : @ast.Query) -> Array[Diagnostic] {
+  let diags : Array[Diagnostic] = []
+  if !query.has_implicit_root {
+    lint_spanset(query.spanset, diags)
+    if count_descendant_depth(query.spanset) >= 2 {
+      let sp = match query.spanset {
+        Selector(_, s) | BinarySpanset(_, _, _, s) | PipelineExpr(_, s) => s
+      }
+      diags.push({
+        severity: Warning,
+        code: "W006",
+        message: "Chaining multiple `>>` descendant operators can be expensive on deep traces",
+        span: sp,
+        suggestion: Some(
+          "Use direct child `>` when exact parent-child depth is known",
+        ),
+      })
+    }
+  }
+  lint_pipeline_stages(query.pipeline, diags, allow_metrics=true)
   diags
 }
 
