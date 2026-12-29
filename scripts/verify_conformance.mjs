@@ -351,6 +351,32 @@ check("Tempo v2.9.5 spanset &&, arrayValue, nestedSetParent, topk/bottomk, compa
   assert.equal(cmp.ok, true);
   assert.equal(cmp.result.metric_name, "compare");
   assert.ok(cmp.result.series.length > 0);
+
+  // Missing attribute `!=` must return false (0 matches on db.system != "postgresql")
+  const neqMissing = JSON.parse(
+    eng.analyze_query_json(ds, '{ span.db.system != "postgresql" }'),
+  );
+  assert.equal(neqMissing.ok, true);
+  assert.equal(neqMissing.result.matched_count, 0);
+
+  // `&&` and `||` have equal precedence and left-associativity
+  const precFlat = JSON.parse(eng.analyze_query_json(ds, "{ true || false && false }"));
+  assert.equal(precFlat.ok, true);
+  assert.equal(precFlat.result.matched_count, 0);
+  const precGrouped = JSON.parse(eng.analyze_query_json(ds, "{ true || (false && false) }"));
+  assert.equal(precGrouped.ok, true);
+  assert.equal(precGrouped.result.matched_count, 5);
+
+  // `nil` grammar rejects `= nil`, trailing-dot floats (`1.`) and `{ .a + .b }` are accepted
+  const badNilEq = JSON.parse(eng.analyze_query_json(ds, "{ .foo = nil }"));
+  assert.equal(badNilEq.ok, false);
+  const badParentNil = JSON.parse(eng.analyze_query_json(ds, "{ parent = nil }"));
+  assert.equal(badParentNil.ok, false);
+  const trailingFloat = JSON.parse(eng.analyze_query_json(ds, "{ 1. = 1.0 }"));
+  assert.equal(trailingFloat.ok, true);
+  assert.equal(trailingFloat.result.matched_count, 5);
+  const untypedArith = JSON.parse(eng.analyze_query_json(ds, "{ .a + .b }"));
+  assert.equal(untypedArith.ok, true);
 });
 
 console.log(`CONFORMANCE_ESM_PASS (${passed}/${passed} checks)`);
