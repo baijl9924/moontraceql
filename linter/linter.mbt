@@ -164,6 +164,8 @@ fn expr_type(expr : @ast.FieldExpr) -> StaticType {
       let lt = expr_type(lhs)
       let rt = expr_type(rhs)
       match (lt, rt) {
+        (TUnknown, r) => r
+        (l, TUnknown) => l
         (TDuration, _) | (_, TDuration) => TDuration
         (TInt, TInt) => TInt
         _ => TNumber
@@ -186,6 +188,8 @@ fn scalar_expr_type(expr : @ast.ScalarExpr) -> StaticType {
       let lt = scalar_expr_type(lhs)
       let rt = scalar_expr_type(rhs)
       match (lt, rt) {
+        (TUnknown, r) => r
+        (l, TUnknown) => l
         (TDuration, _) | (_, TDuration) => TDuration
         (TInt, TInt) => TInt
         _ => TNumber
