@@ -308,8 +308,8 @@ test "conformance: nil-aware regex !~ and comparison semantics" {
     }
     _ => fail("Expected TraceResults")
   }
-  // `parent = nil` matches ONLY root n0
-  match @moontraceql.execute(store, "{ parent = nil }") {
+  // `!(parent != nil)` matches ONLY root n0
+  match @moontraceql.execute(store, "{ !(parent != nil) }") {
     TraceResults(r) => {
       assert_eq(r.length(), 1)
       assert_eq(r[0].matched_span_ids, ["n0"])

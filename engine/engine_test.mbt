@@ -365,12 +365,12 @@ test "evaluate ancestor <<, parent <, negated !>, !<<, !<, !~, and spanset && / 
 test "evaluate root intrinsics, childCount, arithmetic, unscoped lookup, and by/coalesce/aggregates" {
   let store = build_fixture_store()
 
-  // Root spans only (`parent = nil`) with childCount >= 2
+  // Root spans only (`!(parent != nil)`) with childCount >= 2
   match
     @engine.eval(
       store,
       @parser.parse(
-        "{ parent = nil && childCount >= 2 && traceDuration > 400ms }",
+        "{ !(parent != nil) && childCount >= 2 && traceDuration > 400ms }",
       ),
     ) {
     TraceResults(res) => assert_eq(res.length(), 2) // trace-checkout-err & trace-agent-1
