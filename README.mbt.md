@@ -1,10 +1,18 @@
 # MoonTraceQL (`baijl9924/moontraceql`, v0.2.0)
 
-Pure-MoonBit OpenTelemetry TraceQL v2 query engine with full Grafana Tempo 2.9.x (`v2.9.5`) compatibility, static semantic validator/linter, lossless canonical formatter, bounded RE2-compatible Thompson NFA regex engine, OTLP JSON/NDJSON store, critical-path analyzer, trace latency diff tool, and cross-target CLI. Zero external dependencies, compiling to WasmGC, Wasm, JavaScript, and Native.
+Pure-MoonBit OpenTelemetry TraceQL v2 query engine targeting Grafana Tempo 2.9.x (`v2.9.5`) semantics, with a static semantic validator/linter, lossless canonical formatter, bounded RE2-compatible Thompson NFA regex engine, OTLP JSON/NDJSON store, critical-path analyzer, trace latency diff tool, and cross-target CLI. Zero external dependencies, compiling to WasmGC, Wasm, JavaScript, and Native.
 
 Live browser playground: https://baijl9924.github.io/moontraceql/
 
 ## Quick Start
+
+Install from `mooncakes.io`:
+
+```bash
+moon add baijl9924/moontraceql
+```
+
+Run CLI commands from the repository:
 
 ```bash
 # Run the built-in 8-scenario showcase (microservices + AI Agent MCP traces)
@@ -31,7 +39,7 @@ moon run cmd/main -- waterfall tr-checkout-502
 
 ```mbt check
 ///|
-test "readme: query microservices and AI agent OTLP traces with Tempo 2.9.5 semantics" {
+test "readme: query microservices and AI agent OTLP traces with TraceQL v2 semantics" {
   // 1. Parse an OpenTelemetry OTLP/JSON payload into an indexed TraceStore
   let store = @moontraceql.parse_otlp_json(@moontraceql.sample_otlp_dataset())
   assert_eq(store.trace_count(), 3)
@@ -49,8 +57,8 @@ test "readme: query microservices and AI agent OTLP traces with Tempo 2.9.5 sema
     _ => fail("expected trace results")
   }
 
-  // 3. Bilateral &>> returns participating LHS and RHS spans; unified spanset && / ||
-  //    merge deduplicated spans per spanset matching Tempo 2.9.5 ast_execute.go
+  // 3. Bilateral &>> returns participating LHS and RHS spans; spanset && / ||
+  //    merge deduplicated spans per spanset
   let both = @moontraceql.execute(
     store, "{ resource.service.name = \"api-gateway\" } &>> { span.db.system = \"postgresql\" && span:status = error }",
   )
@@ -70,7 +78,13 @@ test "readme: query microservices and AI agent OTLP traces with Tempo 2.9.5 sema
     _ => fail("expected unified spanset logical result")
   }
 
-  // 4. Two-stage TraceQL Metrics with multi-quantile, topk, compare, and with(...) hints
+  // 4. Missing attributes return false under !=
+  match @moontraceql.execute(store, "{ span.db.system != \"postgresql\" }") {
+    TraceResults(traces) => assert_eq(traces.length(), 0)
+    _ => fail("expected 0 matches for missing attribute !=")
+  }
+
+  // 5. Two-stage TraceQL Metrics with multi-quantile, topk, compare, and with(...) hints
   let metrics = @moontraceql.execute(
     store, "{} | quantile_over_time(span:duration, 0.5, 0.95) by (resource.service.name)",
   )
@@ -89,7 +103,7 @@ test "readme: query microservices and AI agent OTLP traces with Tempo 2.9.5 sema
     _ => fail("expected topk(2) with exemplars")
   }
 
-  // 5. Lossless canonical formatting and static lint
+  // 6. Lossless canonical formatting and static lint
   let formatted = @moontraceql.format_query(
     "{ duration > 619999us && (2 ^ 3) ^ 2 = 64 }",
   )
@@ -97,7 +111,7 @@ test "readme: query microservices and AI agent OTLP traces with Tempo 2.9.5 sema
   let diags = @moontraceql.lint_query("{ .service.name =~ \".*\" }")
   assert_eq(diags.length(), 2)
 
-  // 6. Time-bucketed range metrics (2s step with Auto vs Null empty-bucket policy)
+  // 7. Time-bucketed range metrics (2s step with Auto vs Null empty-bucket policy)
   let ext = @moontraceql.parse_otlp_auto(
     @moontraceql.extended_otlp_ndjson_dataset(),
   )
@@ -116,6 +130,6 @@ test "readme: query microservices and AI agent OTLP traces with Tempo 2.9.5 sema
 }
 ```
 
-## Conformance & Benchmarks
+## Conformance, Known Differences & Benchmarks
 
-See [README.md](./README.md) for the full Tempo 2.9.x (`v2.9.5`) compatibility matrix and ported official conformance suite, and [BENCHMARKS.md](./BENCHMARKS.md) for reproducible performance measurements.
+See [README.md](./README.md) for the compatibility matrix, intentional extensions, license attribution, and [BENCHMARKS.md](./BENCHMARKS.md) for reproducible performance measurements.
