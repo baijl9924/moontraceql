@@ -162,8 +162,7 @@ fn clone_labels_with_quantile(
 }
 
 ///|
-/// Collects all compare-eligible attributes from a span, matching Tempo 2.9.x
-/// `MetricsCompare::processAttribute` (excluding durations and high-cardinality IDs).
+/// Collects compare-eligible attributes from a span (excluding durations and high-cardinality IDs).
 fn collect_compare_attrs(
   trace : @model.Trace,
   span : @model.Span,

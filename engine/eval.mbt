@@ -96,7 +96,7 @@ pub(all) enum EvalOutput {
 }
 
 ///|
-/// First-class evaluation spanset matching Grafana Tempo 2.9.x `[]*Spanset` semantics.
+/// First-class evaluation spanset representing a grouped span slice and its group attributes.
 priv struct EvalSpanset {
   spans : Array[Int32]
   attrs : Array[(String, @model.AttrValue)]
@@ -436,7 +436,6 @@ fn flip_cmp_op(op : @ast.BinaryOp) -> @ast.BinaryOp {
 ///|
 fn values_equal(a : @model.AttrValue, b : @model.AttrValue) -> Bool {
   match (a, b) {
-    (Nil, Nil) => true
     (Nil, _) | (_, Nil) => false
     (Str(x), Str(y)) => x == y
     (Bool(x), Bool(y)) => x == y
@@ -492,8 +491,16 @@ fn compare_values(
     _ => ()
   }
   match op {
-    Eq => values_equal(a, b)
-    NotEq => !values_equal(a, b)
+    Eq =>
+      match (a, b) {
+        (Nil, _) | (_, Nil) => false
+        _ => values_equal(a, b)
+      }
+    NotEq =>
+      match (a, b) {
+        (Nil, _) | (_, Nil) => false
+        _ => !values_equal(a, b)
+      }
     RegexEq => match_regex_val(a, b, regex_cache)
     NotRegexEq =>
       match (a, b) {
@@ -1021,8 +1028,8 @@ fn eval_spanset_on_sets(
         let left_sets = eval_spanset_on_sets(trace, lhs, curr, regex_cache)
         let right_sets = eval_spanset_on_sets(trace, rhs, curr, regex_cache)
         match op {
-          // Tempo 2.9.x OpSpansetAnd (`&&`): per input spanset, if both lhs and rhs are
-          // non-empty, emit a single spanset containing `uniqueSpans(lhs, rhs)`.
+          // Logical spanset `&&`: per input spanset, if both sides are non-empty,
+          // emit one spanset containing the deduplicated union of matched spans.
           Union =>
             if left_sets.length() > 0 && right_sets.length() > 0 {
               let merged = unique_spans_from_two_sets(left_sets, right_sets)
@@ -1030,8 +1037,8 @@ fn eval_spanset_on_sets(
                 out.push({ spans: merged, attrs: ss.attrs, })
               }
             }
-          // Tempo 2.9.x OpSpansetUnion (`||`): per input spanset, if either lhs or rhs is
-          // non-empty, emit a single spanset containing `uniqueSpans(lhs, rhs)`.
+          // Logical spanset `||`: per input spanset, if either side is non-empty,
+          // emit one spanset containing the deduplicated union of matched spans.
           Or =>
             if left_sets.length() > 0 || right_sets.length() > 0 {
               let merged = unique_spans_from_two_sets(left_sets, right_sets)
@@ -1054,13 +1061,13 @@ fn eval_spanset_on_sets(
           | UnionAncestor
           | UnionParent
           | UnionSibling => {
-            // Tempo 2.9.x joinSpansets invariant: structural ops require at most 1 spanset per side.
+            // Structural spanset joins require at most one spanset on each side.
             if right_sets.length() == 0 {
               continue
             }
             if left_sets.length() > 1 || right_sets.length() > 1 {
               raise InvalidQuery(
-                "spanset operators are not supported for multiple spansets per trace. consider using coalesce()",
+                "Structural spanset joins require at most one spanset per side; apply coalesce() before joining grouped spansets",
               )
             }
             let rhs_spans = right_sets[0].spans
@@ -1328,8 +1335,7 @@ fn apply_trace_pipeline(
         }
       }
       By(field_expr, _) => {
-        // Tempo 2.9.x GroupOperation: sub-group each input spanset independently,
-        // forwarding prior group attributes.
+        // Sub-group each input spanset independently while forwarding prior group attributes.
         let by_label = "by(\{@ast.format_field_expr(field_expr)})"
         let next_sets : Array[EvalSpanset] = []
         for s_idx = 0; s_idx < sets.length(); s_idx = s_idx + 1 {
