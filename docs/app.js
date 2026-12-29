@@ -19,7 +19,7 @@ const I18N = {
     btnOpenWaterfall: "Open Waterfall",
     queryLabel: "TraceQL Expression",
     queryHint:
-      "Press Ctrl/Cmd + Enter to execute. Tempo 2.9.x TraceQL v2 support: 22 intrinsics, 6 attribute scopes, arrayValue matching, 15 structural operators, spanset &&/||/by/coalesce pipelines, compare/topk/bottomk metrics, and with(...) hints.",
+      "Press Ctrl/Cmd + Enter to execute. Tempo 2.9.x TraceQL v2 support: 20 Tempo 2.9 intrinsics + 2 extensions (parent, childCount), 6 attribute scopes, arrayValue matching, 15 structural operators, spanset &&/||/by/coalesce pipelines, compare/topk/bottomk metrics, and with(...) hints.",
     tabResults: "Results & Linter",
     tabWaterfall: "Waterfall & Critical Path",
     tabDiff: "Trace Latency Diff",
@@ -103,7 +103,7 @@ const I18N = {
     btnOpenWaterfall: "定位到瀑布图",
     queryLabel: "TraceQL 查询表达式",
     queryHint:
-      "按 Ctrl/Cmd + Enter 执行。支持 Tempo 2.9.x TraceQL v2：22 个内置字段、6 种属性作用域、arrayValue 数组匹配、15 种结构算子、spanset &&/||/by/coalesce 管道、compare/topk/bottomk 指标与 with(...) 查询提示。",
+      "按 Ctrl/Cmd + Enter 执行。支持 Tempo 2.9.x TraceQL v2：20 个 Tempo 2.9 内置字段 + 2 项扩展（parent、childCount）、6 种属性作用域、arrayValue 数组匹配、15 种结构算子、spanset &&/||/by/coalesce 管道、compare/topk/bottomk 指标与 with(...) 查询提示。",
     tabResults: "查询结果与静态检查",
     tabWaterfall: "瀑布图与关键路径",
     tabDiff: "双链路延迟 Diff",
@@ -207,8 +207,8 @@ const PRESETS = [
   },
   {
     id: "event-parent",
-    labelEn: "Event + Parent Scope",
-    labelZh: "事件 + 父作用域联动",
+    labelEn: "Event + Parent Scope (ext)",
+    labelZh: "事件 + 父作用域（扩展）",
     query:
       '{ event:name = "exception" && parent.resource.service.name = "api-gateway" } | select(resource.service.name, event.exception.type, span.retries)',
   },
