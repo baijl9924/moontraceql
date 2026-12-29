@@ -1,6 +1,6 @@
 # MoonTraceQL (`baijl9924/moontraceql`, v0.2.0)
 
-Pure-MoonBit OpenTelemetry TraceQL v2 query engine targeting Grafana Tempo 2.9.x (`v2.9.5`) semantics, with a static semantic validator/linter, lossless canonical formatter, bounded RE2-compatible Thompson NFA regex engine, OTLP JSON/NDJSON store, critical-path analyzer, trace latency diff tool, and cross-target CLI. Zero external dependencies, compiling to WasmGC, Wasm, JavaScript, and Native.
+Pure-MoonBit OpenTelemetry TraceQL v2 query engine targeting Grafana Tempo 2.9.x (`v2.9.5`) semantics, with a static semantic validator/linter, canonical formatter, bounded RE2-compatible Thompson NFA regex engine, OTLP JSON/NDJSON store, critical-path analyzer, trace latency diff tool, and cross-target CLI. Zero external dependencies, compiling to WasmGC, Wasm, JavaScript, and Native.
 
 Live browser playground: https://baijl9924.github.io/moontraceql/
 
@@ -27,7 +27,7 @@ moon run --target native cmd/cli -- query --file examples/collector_export.ndjso
 # Validate a strict OTLP Collector export (32-hex traceId / 16-hex spanId / 64-bit intValue)
 moon run --target native cmd/cli -- stats --strict --file examples/otel_collector_strict.json --json
 
-# Static lint (exits non-zero on Error diagnostics) and lossless format
+# Static lint (exits non-zero on Error diagnostics) and canonical format
 moon run cmd/main -- lint '{ .service.name =~ ".*" } >> {} >> { duration > "slow" }'
 moon run cmd/main -- fmt '{ duration > 619999us && (2 ^ 3) ^ 2 = 64 }'
 
@@ -103,7 +103,7 @@ test "readme: query microservices and AI agent OTLP traces with TraceQL v2 seman
     _ => fail("expected topk(2) with exemplars")
   }
 
-  // 6. Lossless canonical formatting and static lint
+  // 6. Canonical formatting (preserving exact durations and float literals) and static lint
   let formatted = @moontraceql.format_query(
     "{ duration > 619999us && (2 ^ 3) ^ 2 = 64 }",
   )

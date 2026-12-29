@@ -1,0 +1,51 @@
+name: CI (macOS Optional)
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "0 3 * * 1"
+
+concurrency:
+  group: ci-macos-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check-macos:
+    name: MoonBit Check & Multi-Target Test (macos-15)
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install MoonBit toolchain
+        uses: moonbit-community/setup-moonbit@04293a8a813bfd4b6c2fce22701b52ae1050d100
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Show MoonBit version
+        run: moon version --all
+
+      - name: Type-check across all targets with warnings denied
+        run: |
+          moon check --deny-warn --target wasm-gc
+          moon check --deny-warn --target wasm
+          moon check --deny-warn --target js
+          moon check --deny-warn --target native
+
+      - name: Verify formatting
+        run: moon fmt --check
+
+      - name: Run full test suite across wasm-gc, wasm, js, and native
+        run: |
+          moon test --deny-warn --target wasm-gc
+          moon test --deny-warn --target wasm
+          moon test --deny-warn --target js
+          moon test --deny-warn --target native
+
+      - name: Build MoonBit JS browser engine and run ESM conformance suite
+        run: |
+          moon build --deny-warn --target js --release --strip web
+          cp _build/js/release/build/web/web.js _build/js/release/build/web/web.mjs
+          node scripts/verify_conformance.mjs ./_build/js/release/build/web/web.mjs
