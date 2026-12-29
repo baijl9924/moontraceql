@@ -379,4 +379,48 @@ check("Tempo v2.9.5 spanset &&, arrayValue, nestedSetParent, topk/bottomk, compa
   assert.equal(untypedArith.ok, true);
 });
 
+// 17. Float formatting invariance, dynamic type mismatches, strict booleans, leading-dot floats, and search sample hint
+check("float format preservation, runtime type safety, strict bools, leading-dot floats, and search sample hint", () => {
+  const countSpans = (r) => r.result.traces.reduce((a, tr) => a + tr.matched_span_ids.length, 0);
+  for (const [q, expected] of [
+    ["{ span.http.status_code / 100. > 5 }", 1],
+    ["{ span.http.status_code / 100.0 > 5 }", 1],
+    ["{ 1. / 2 = 0.5 }", 21],
+    ["{ 1.0 / 2 = 0.5 }", 21],
+  ]) {
+    const fmt = JSON.parse(eng.format_query_json(q));
+    assert.equal(fmt.ok, true);
+    const before = JSON.parse(eng.analyze_query_json(ds, q));
+    const after = JSON.parse(eng.analyze_query_json(ds, fmt.formatted));
+    assert.equal(before.ok, true);
+    assert.equal(after.ok, true);
+    assert.equal(countSpans(before), expected);
+    assert.equal(countSpans(after), expected);
+  }
+
+  for (const q of [
+    '{ span.http.status_code != "200" }',
+    "{ resource.service.name != 1 }",
+    '{ span.http.status_code !~ "foo" }',
+    "{ name =~ span.retries }",
+    "{ span.db.system }",
+    "{ span.http.status_code }",
+  ]) {
+    const res = JSON.parse(eng.analyze_query_json(ds, q));
+    assert.equal(res.ok, true, `Expected ok:true for ${q}, got ${res.error}`);
+    assert.equal(res.result.matched_count, 0, `Expected 0 matches for ${q}`);
+  }
+
+  const leadFloat = JSON.parse(eng.analyze_query_json(ds, "{ .5 = 0.5 }"));
+  assert.equal(leadFloat.ok, true);
+  assert.equal(countSpans(leadFloat), 21);
+  const leadQuant = JSON.parse(eng.analyze_query_json(ds, "{} | quantile_over_time(duration, .95)"));
+  assert.equal(leadQuant.ok, true);
+  assert.equal(leadQuant.result.series.length, 1);
+
+  const searchSample = JSON.parse(eng.analyze_query_json(ds, "{} with (sample = 0.3)"));
+  assert.equal(searchSample.ok, true);
+  assert.equal(countSpans(searchSample), 21);
+});
+
 console.log(`CONFORMANCE_ESM_PASS (${passed}/${passed} checks)`);

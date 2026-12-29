@@ -71,20 +71,45 @@ test "traceql v2 spec: valid query families parse, validate, and format idempote
 }
 
 ///|
-test "traceql v2 spec: malformed syntax queries fail parsing" {
-  let invalid_syntax : Array[String] = [
-    "false", "[ status = error ]", "( status = error )", "{ . }", "{ span. }", "{ .http.code == 200 }",
-    "{ .foo = nil }", "{ parent = nil }", "{ nil = .foo }", "{ nil }", "{ span.retries < nil }",
-    "{ bare_unknown = 42 }", "{ span.latency < }", "{ (span.latency < 50ms }", "{ status = error } + { status = ok }",
-    "{ status = error } = { status = ok }", "select()", "select(span:name", "coalesce() | { status = error }",
-    "{ status = error } | count()", "{ status = error } | max() = 10", "{ status = error } | by()",
-    "{ status = error } | unknownAgg(duration) > 1s", "avg(duration) + 10ms", "{ trace:status = error }",
-    "{ trace:rootServiceName = \"edge\" }", "{ span:rootName = \"root\" }", "{} | topk(5)",
-    "{} | bottomk(5) with (sample = 0.2)", "{} | rate() | topk(-2)", "{} | rate() | bottomk(-1)",
-    "{} | rate() | topk(5) | bottomk(2)",
+test "traceql v2 spec: parser grammar rejection matrix by layer" {
+  let rejected_grammar : Array[(String, String)] = [
+    // Layer 1: second-stage metrics ranking syntax
+    ("ranking-without-first-stage", "{} | topk(3)"),
+    ("ranking-bottomk-standalone", "{ kind = server } | bottomk(2)"),
+    ("ranking-negative-topk", "{} | count_over_time() | topk(-3)"),
+    ("ranking-negative-bottomk", "{} | rate() | bottomk(-5)"),
+    ("ranking-chained-twice", "{} | rate() | bottomk(4) | topk(2)"),
+    // Layer 2: pipeline & stage grammar
+    ("stage-leading-coalesce", "coalesce() | { kind = client }"),
+    ("stage-empty-select", "{ kind = client } | select()"),
+    ("stage-unclosed-select", "select(resource.service.name"),
+    ("stage-empty-by", "{ kind = client } | by()"),
+    ("stage-bare-count", "{ kind = client } | count()"),
+    ("stage-empty-avg-arg", "{ kind = client } | avg() > 1ms"),
+    ("stage-unknown-agg", "{ kind = client } | median(duration) > 10ms"),
+    ("stage-trailing-pipe", "{ kind = client } |"),
+    // Layer 3: nil existence-only grammar
+    ("nil-eq-attr", "{ span.tenant.id = nil }"),
+    ("nil-eq-parent", "{ parent = nil }"),
+    ("nil-lhs-eq-attr", "{ nil = resource.region }"),
+    ("nil-bare-filter", "{ nil }"),
+    ("nil-ordered-lt", "{ span.queue.depth < nil }"),
+    ("nil-regex-rhs", "{ span.http.route =~ nil }"),
+    // Layer 4: delimiters, paths, and spanset operators
+    ("delim-unclosed-brace", "{ resource.service.name = \"edge\""),
+    ("delim-square-brackets", "[ resource.service.name = \"edge\" ]"),
+    ("delim-unbalanced-paren", "{ (duration > 5ms }"),
+    ("path-dangling-resource", "{ resource. = \"edge\" }"),
+    ("path-dangling-event", "{ event. = \"retry\" }"),
+    ("op-double-equals", "{ span.http.status_code == 503 }"),
+    ("op-arith-between-spansets", "{ kind = server } * { kind = client }"),
+    ("op-eq-between-spansets", "{ kind = server } = { kind = client }"),
+    ("ident-unprefixed-custom", "{ custom_metric > 10 }"),
+    ("ident-invalid-trace-scope", "{ trace:kind = server }"),
+    ("ident-invalid-span-root", "{ span:rootService = \"edge\" }"),
   ]
-  for i = 0; i < invalid_syntax.length(); i = i + 1 {
-    let q = invalid_syntax[i]
+  for i = 0; i < rejected_grammar.length(); i = i + 1 {
+    let (case_name, q) = rejected_grammar[i]
     let res : Result[@ast.Query, @parser.ParseError] = Ok(
       @moontraceql.parse_query(q),
     ) catch {
@@ -92,32 +117,79 @@ test "traceql v2 spec: malformed syntax queries fail parsing" {
     }
     match res {
       Err(_) => ()
-      Ok(_) => fail("Expected invalid syntax #\{i} `\{q}` to fail parsing")
+      Ok(_) => fail("Expected grammar rejection for `\{case_name}` (`\{q}`)")
     }
   }
 }
 
 ///|
-test "traceql v2 spec: semantic type mismatches and invalid metrics fail validation" {
-  let invalid_semantics : Array[String] = [
-    // Non-boolean root span filters
-    "{ status }", "{ kind }", "{ error }", "{ 42 }", "{ 250ms }", "{ \"literal\" }",
-    "{ 2 + 3 }", "{ parent }",
-    // Type mismatches in binary & unary operators
-     "{ duration + \"ms\" = 1s }", "{ 10 = \"ten\" }", "{ status > ok }", "{ kind < server }",
-    "{ rootServiceName = 404 }", "{ traceDuration > \"fast\" }", "{ 10 =~ 20 }",
-    "{ true || 3.14 }", "{ -\"text\" = \"text\" }", "{ !\"text\" = \"text\" }", "{ !duration = 1s }",
-    "{ -ok = status }", "{ nestedSetLeft = \"left\" }", "{ nestedSetParent > \"root\" }",
-    // Invalid regex syntax caught statically
-     "{ span.http.route =~ \"[unclosed\" }", "{ resource.service.name !~ \"(unclosed\" }",
-    // Invalid aggregates, by() constants, and second-stage metrics rules
-     "max(name) = \"checkout\"", "avg(\"constant\") = \"constant\"", "max(status) = error",
-    "sum(5) = 10", "min(100ms) < max(duration)", "{ status = error } | by(42)", "{ status = error } | by(\"static\")",
-    "{} | rate() | topk(0)", "{} | rate() | bottomk(0)", "{} | compare({ status = error }) | topk(3)",
-    "{} | compare({ status = error }) | bottomk(3)",
+test "traceql v2 spec: linter operator-by-type static validation matrix" {
+  // Programmatic matrix: incompatible binary comparisons across typed intrinsics
+  let matrix_queries : Array[(String, String)] = []
+  let ordered_ops = ["<", "<=", ">", ">="]
+  for i = 0; i < ordered_ops.length(); i = i + 1 {
+    let op = ordered_ops[i]
+    matrix_queries.push(("order-status-\{op}", "{ status \{op} error }"))
+    matrix_queries.push(("order-kind-\{op}", "{ kind \{op} client }"))
+    matrix_queries.push(
+      ("order-dur-vs-str-\{op}", "{ span:duration \{op} \"50ms\" }"),
+    )
+    matrix_queries.push(
+      ("order-int-vs-str-\{op}", "{ nestedSetRight \{op} \"high\" }"),
+    )
+  }
+  let arith_ops = ["+", "-", "*", "/"]
+  for i = 0; i < arith_ops.length(); i = i + 1 {
+    let op = arith_ops[i]
+    matrix_queries.push(
+      ("arith-str-dur-\{op}", "{ span:name \{op} span:duration = 1s }"),
+    )
+  }
+  let extra_semantic_cases : Array[(String, String)] = [
+    // Root filter must resolve to boolean across every non-boolean StaticType
+    ("root-nonbool-string", "{ span:name }"),
+    ("root-nonbool-duration", "{ trace:duration }"),
+    ("root-nonbool-int", "{ nestedSetLeft }"),
+    ("root-nonbool-status", "{ span:status }"),
+    ("root-nonbool-kind", "{ span:kind }"),
+    ("root-nonbool-parent", "{ parent }"),
+    ("root-nonbool-arith", "{ 7 * 6 }"),
+    // Unary operator operand type errors
+    ("unary-not-string", "{ !rootName }"),
+    ("unary-not-duration", "{ !trace:duration }"),
+    ("unary-neg-string", "{ -span:name = \"x\" }"),
+    ("unary-neg-kind", "{ -kind = client }"),
+    // Equality & logical type mismatches
+    ("eq-str-vs-int", "{ trace:rootService = 502 }"),
+    ("logic-bool-vs-int", "{ true && 99 }"),
+    // Regex operator type and pattern checks
+    ("regex-nonstring-lhs", "{ nestedSetLeft =~ \"[0-9]+\" }"),
+    ("regex-nonstring-rhs", "{ span:name =~ 404 }"),
+    ("regex-bad-class", "{ span.http.target =~ \"[a-z\" }"),
+    ("regex-bad-quantifier", "{ resource.service.name !~ \"a{9,2}\" }"),
+    // Aggregate, grouping, and metrics-stage constraints
+    ("agg-nonnumeric-name", "{ kind = server } | min(span:name) = \"a\""),
+    ("agg-nonnumeric-kind", "{ kind = server } | max(span:kind) = server"),
+    ("agg-constant-int", "{ kind = server } | sum(42) = 42"),
+    ("agg-constant-dur", "{ kind = server } | avg(25ms) > 10ms"),
+    ("by-constant-str", "{ kind = server } | by(\"const-group\")"),
+    ("by-constant-int", "{ kind = server } | by(123)"),
+    ("metrics-topk-zero", "{} | count_over_time() | topk(0)"),
+    ("metrics-bottomk-zero", "{} | rate() | bottomk(0)"),
+    ("metrics-rank-compare-top", "{} | compare({ status = error }) | topk(2)"),
+    (
+      "metrics-rank-compare-bot", "{} | compare({ status = error }) | bottomk(2)",
+    ),
+    ("metrics-quantile-oob", "{} | quantile_over_time(span:duration, 1.5)"),
+    (
+      "metrics-stage-after-metrics", "{} | rate() | select(resource.service.name)",
+    ),
   ]
-  for i = 0; i < invalid_semantics.length(); i = i + 1 {
-    let q = invalid_semantics[i]
+  for i = 0; i < extra_semantic_cases.length(); i = i + 1 {
+    matrix_queries.push(extra_semantic_cases[i])
+  }
+  for i = 0; i < matrix_queries.length(); i = i + 1 {
+    let (case_name, q) = matrix_queries[i]
     let res : Result[Array[@linter.Diagnostic], @parser.ParseError] = Ok(
       @moontraceql.lint_query(q),
     ) catch {
@@ -128,7 +200,7 @@ test "traceql v2 spec: semantic type mismatches and invalid metrics fail validat
       Ok(diags) =>
         if !@linter.has_errors(diags) {
           fail(
-            "Expected semantic error for #\{i} `\{q}`, got \{diags.length()} non-error diagnostic(s)",
+            "Expected semantic error for `\{case_name}` (`\{q}`), got \{diags.length()} non-error diagnostic(s)",
           )
         }
     }
@@ -735,4 +807,84 @@ test "traceql v2 spec: RE2-compatible Thompson NFA flags, boundaries, POSIX, and
   assert_true(!r_han.is_full_match("order-42"))
   let r_ci_uni = @regex.Regex::compile("(?i)über-ωmega-дом")
   assert_true(r_ci_uni.is_full_match("ÜBER-ΩMEGA-ДОМ"))
+}
+
+///|
+test "traceql v2 spec: float format execution invariance, runtime type checks, strict bools, leading-dot floats, and search sample" {
+  let ext = @moontraceql.parse_otlp_auto(
+    @moontraceql.extended_otlp_ndjson_dataset(),
+  )
+
+  // Float literals with integral values must retain `.0` when formatted so float division never turns into integer division
+  let float_fmt_cases : Array[(String, Int32)] = [
+    ("{ span.http.status_code / 100. > 5 }", 1),
+    ("{ span.http.status_code / 100.0 > 5 }", 1),
+    ("{ 1. / 2 = 0.5 }", 21),
+    ("{ 1.0 / 2 = 0.5 }", 21),
+  ]
+  for i = 0; i < float_fmt_cases.length(); i = i + 1 {
+    let (q, expected_spans) = float_fmt_cases[i]
+    let formatted = @moontraceql.format_query(q)
+    let count_spans = fn(src : String) -> Int32 raise {
+      match @moontraceql.execute(ext, src) {
+        TraceResults(trs) => {
+          let mut n = 0
+          for k = 0; k < trs.length(); k = k + 1 {
+            n = n + trs[k].matched_span_ids.length()
+          }
+          n
+        }
+        _ => -1
+      }
+    }
+    let before = count_spans(q)
+    let after = count_spans(formatted)
+    assert_eq(before, expected_spans)
+    assert_eq(after, expected_spans)
+  }
+
+  // Runtime type mismatches on !=, !~, =~ return 0 matches instead of false positives or runtime errors
+  let mismatch_zero = [
+    "{ span.http.status_code != \"200\" }", "{ resource.service.name != 1 }", "{ span.db.system != 1 }",
+    "{ span.http.status_code !~ \"foo\" }", "{ name =~ span.retries }",
+  ]
+  for i = 0; i < mismatch_zero.length(); i = i + 1 {
+    match @moontraceql.execute(ext, mismatch_zero[i]) {
+      TraceResults(r) => assert_eq(r.length(), 0)
+      _ => fail("Expected 0 matches for `\{mismatch_zero[i]}`")
+    }
+  }
+
+  // Strict boolean truthiness: non-boolean span attributes do not match as truthy predicates
+  match @moontraceql.execute(ext, "{ span.db.system }") {
+    TraceResults(r) => assert_eq(r.length(), 0)
+    _ => fail("Expected 0 matches for non-boolean { span.db.system }")
+  }
+  match @moontraceql.execute(ext, "{ span.http.status_code }") {
+    TraceResults(r) => assert_eq(r.length(), 0)
+    _ => fail("Expected 0 matches for non-boolean { span.http.status_code }")
+  }
+
+  // Leading-dot floats & durations (.5, .95, .5s)
+  match @moontraceql.execute(ext, "{ .5 = 0.5 && duration > .5s }") {
+    TraceResults(r) => assert_true(r.length() >= 1)
+    _ => fail("Expected leading-dot float and duration to match")
+  }
+  match @moontraceql.execute(ext, "{} | quantile_over_time(duration, .95)") {
+    MetricResults(m) => assert_eq(m.series.length(), 1)
+    _ => fail("Expected leading-dot quantile .95 to succeed")
+  }
+
+  // Plain trace search ignores `with (sample = ...)` instead of silently dropping traces
+  match @moontraceql.execute(ext, "{} with (sample = 0.3)") {
+    TraceResults(r) => {
+      let mut total = 0
+      for i = 0; i < r.length(); i = i + 1 {
+        total = total + r[i].matched_span_ids.length()
+      }
+      assert_eq(total, 21)
+    }
+    _ =>
+      fail("Expected plain search with (sample = 0.3) to return all 21 spans")
+  }
 }
