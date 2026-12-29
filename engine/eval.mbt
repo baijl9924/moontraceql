@@ -410,15 +410,27 @@ fn resolve_multi_values(
 fn is_truthy(v : @model.AttrValue) -> Bool {
   match v {
     Bool(b) => b
-    Nil => false
-    Int(i) => i != 0L
-    Float(f) => f != 0.0
-    Duration(ns) => ns != 0L
-    Str(s) => !s.is_empty()
-    Array(items) => items.length() > 0
-    KvList(entries) => entries.length() > 0
-    Bytes(b64) => !b64.is_empty()
-    Status(_) | Kind(_) => true
+    _ => false
+  }
+}
+
+///|
+fn values_comparable_for_eq(a : @model.AttrValue, b : @model.AttrValue) -> Bool {
+  match (a, b) {
+    (Nil, _) | (_, Nil) => false
+    (Str(_), Str(_))
+    | (Bool(_), Bool(_))
+    | (Status(_), Status(_))
+    | (Kind(_), Kind(_))
+    | (Array(_), Array(_))
+    | (KvList(_), KvList(_))
+    | (Bytes(_), Bytes(_)) => true
+    (Int(_) | Float(_) | Duration(_), Int(_) | Float(_) | Duration(_)) => true
+    (Status(_), Str(_))
+    | (Str(_), Status(_))
+    | (Kind(_), Str(_))
+    | (Str(_), Kind(_)) => true
+    _ => false
   }
 }
 
@@ -496,16 +508,16 @@ fn compare_values(
         (Nil, _) | (_, Nil) => false
         _ => values_equal(a, b)
       }
-    NotEq =>
+    NotEq => values_comparable_for_eq(a, b) && !values_equal(a, b)
+    RegexEq =>
       match (a, b) {
-        (Nil, _) | (_, Nil) => false
-        _ => !values_equal(a, b)
+        (Str(_), Str(_)) => match_regex_val(a, b, regex_cache)
+        _ => false
       }
-    RegexEq => match_regex_val(a, b, regex_cache)
     NotRegexEq =>
       match (a, b) {
-        (Nil, _) | (_, Nil) => false
-        _ => !match_regex_val(a, b, regex_cache)
+        (Str(_), Str(_)) => !match_regex_val(a, b, regex_cache)
+        _ => false
       }
     Lt | LtEq | Gt | GtEq =>
       match (a, b) {
@@ -581,13 +593,11 @@ fn match_regex_val(
 ) -> Bool raise EvalError {
   let text = match lhs {
     Str(s) => s
-    Nil => return false
-    other => other.to_display_string()
+    _ => return false
   }
   let pat = match rhs {
     Str(s) => s
-    Nil => return false
-    _ => raise RuntimeError("Regex right-hand side must evaluate to a string")
+    _ => return false
   }
   let re = match regex_cache.get(pat) {
     Some(cached) => cached
@@ -1462,7 +1472,7 @@ fn build_pipeline_plan(
             )
           Some((Compare(_, _, _, _), _, _)) =>
             raise InvalidQuery(
-              "`compare()` cannot be used with second-stage functions",
+              "A compare() result cannot be ranked; remove topk() or bottomk()",
             )
           Some(_) => ()
         }
@@ -1523,11 +1533,13 @@ pub fn eval(
   let plan = build_pipeline_plan(query)
   let hint_cfg = extract_hints(query.hints)
 
+  let apply_sampling = !(plan.metrics_stage is None)
   let matched_traces : Array[MatchedTrace] = []
   let matched_starts : Array[Int64] = []
   for i = 0; i < store.traces.length(); i = i + 1 {
     let trace = store.traces[i]
-    if !should_keep_sample(trace.trace_id, hint_cfg.trace_sample) {
+    if apply_sampling &&
+      !should_keep_sample(trace.trace_id, hint_cfg.trace_sample) {
       continue
     }
     let (final_sets, selected_attrs) = eval_trace_spansets(
@@ -1540,20 +1552,24 @@ pub fn eval(
       continue
     }
     let raw_flat = flatten_eval_spansets(final_sets)
-    let flat_indices : Array[Int32] = match hint_cfg.span_sample {
-      None => raw_flat
-      Some(_) => {
-        let kept : Array[Int32] = []
-        for j = 0; j < raw_flat.length(); j = j + 1 {
-          let sp = trace.spans[raw_flat[j]]
-          if should_keep_sample(
-              "\{trace.trace_id}:\{sp.span_id}",
-              hint_cfg.span_sample,
-            ) {
-            kept.push(raw_flat[j])
+    let flat_indices : Array[Int32] = if !apply_sampling {
+      raw_flat
+    } else {
+      match hint_cfg.span_sample {
+        None => raw_flat
+        Some(_) => {
+          let kept : Array[Int32] = []
+          for j = 0; j < raw_flat.length(); j = j + 1 {
+            let sp = trace.spans[raw_flat[j]]
+            if should_keep_sample(
+                "\{trace.trace_id}:\{sp.span_id}",
+                hint_cfg.span_sample,
+              ) {
+              kept.push(raw_flat[j])
+            }
           }
+          kept
         }
-        kept
       }
     }
     if flat_indices.length() == 0 {

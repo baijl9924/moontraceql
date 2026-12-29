@@ -583,7 +583,7 @@ fn lint_pipeline_stages(
           diags.push({
             severity: Error,
             code: "E005",
-            message: "`compare()` cannot be used with second-stage functions (`topk` / `bottomk`)",
+            message: "A compare() result cannot be ranked; remove topk() or bottomk()",
             span,
             suggestion: None,
           })
