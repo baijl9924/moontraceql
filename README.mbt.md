@@ -1,6 +1,6 @@
 # MoonTraceQL (`baijl9924/moontraceql`, v0.2.0)
 
-Pure-MoonBit OpenTelemetry TraceQL v2 query engine (Tempo 2.9.x reference subset), static semantic validator/linter, lossless canonical formatter, bounded Thompson NFA regex engine, OTLP JSON/NDJSON store, critical-path analyzer, trace latency diff tool, and cross-target CLI. Zero external dependencies, compiling to WasmGC, Wasm, JavaScript, and Native.
+Pure-MoonBit OpenTelemetry TraceQL v2 query engine with full Grafana Tempo 2.9.x (`v2.9.5`) compatibility, static semantic validator/linter, lossless canonical formatter, bounded RE2-compatible Thompson NFA regex engine, OTLP JSON/NDJSON store, critical-path analyzer, trace latency diff tool, and cross-target CLI. Zero external dependencies, compiling to WasmGC, Wasm, JavaScript, and Native.
 
 Live browser playground: https://baijl9924.github.io/moontraceql/
 
@@ -12,6 +12,9 @@ moon run cmd/main -- demo
 
 # Query an OpenTelemetry Collector NDJSON export
 moon run --target native cmd/cli -- query --file examples/collector_export.ndjson '{ resource.service.name = "api-gateway" } >> { span.db.system = "postgresql" && span:status = error } | count() = 1'
+
+# Two-stage TraceQL Metrics with topk and exemplars hint
+moon run --target native cmd/cli -- query --file examples/collector_export.ndjson '{} | count_over_time() by (resource.service.name) | topk(3) with (exemplars = true)'
 
 # Validate a strict OTLP Collector export (32-hex traceId / 16-hex spanId / 64-bit intValue)
 moon run --target native cmd/cli -- stats --strict --file examples/otel_collector_strict.json --json
@@ -28,7 +31,7 @@ moon run cmd/main -- waterfall tr-checkout-502
 
 ```mbt check
 ///|
-test "readme: query microservices and AI agent OTLP traces with Tempo 2.9.x semantics" {
+test "readme: query microservices and AI agent OTLP traces with Tempo 2.9.5 semantics" {
   // 1. Parse an OpenTelemetry OTLP/JSON payload into an indexed TraceStore
   let store = @moontraceql.parse_otlp_json(@moontraceql.sample_otlp_dataset())
   assert_eq(store.trace_count(), 3)
@@ -46,7 +49,8 @@ test "readme: query microservices and AI agent OTLP traces with Tempo 2.9.x sema
     _ => fail("expected trace results")
   }
 
-  // 3. Bilateral &>> returns both participating LHS and RHS spans (`gw-01`, `db-01`)
+  // 3. Bilateral &>> returns participating LHS and RHS spans; unified spanset && / ||
+  //    merge deduplicated spans per spanset matching Tempo 2.9.5 ast_execute.go
   let both = @moontraceql.execute(
     store, "{ resource.service.name = \"api-gateway\" } &>> { span.db.system = \"postgresql\" && span:status = error }",
   )
@@ -55,14 +59,34 @@ test "readme: query microservices and AI agent OTLP traces with Tempo 2.9.x sema
       assert_eq(traces[0].matched_span_ids, ["gw-01", "db-01"])
     _ => fail("expected bilateral trace results")
   }
+  let logical = @moontraceql.execute(
+    store, "({ span:id = \"gw-01\" } && { span:id = \"pay-01\" }) || { span:id = \"db-01\" } | count() = 3",
+  )
+  match logical {
+    TraceResults(traces) => {
+      assert_eq(traces.length(), 1)
+      assert_eq(traces[0].matched_span_ids, ["gw-01", "pay-01", "db-01"])
+    }
+    _ => fail("expected unified spanset logical result")
+  }
 
-  // 4. Snapshot TraceQL Metrics with multi-quantile support
+  // 4. Two-stage TraceQL Metrics with multi-quantile, topk, compare, and with(...) hints
   let metrics = @moontraceql.execute(
     store, "{} | quantile_over_time(span:duration, 0.5, 0.95) by (resource.service.name)",
   )
   match metrics {
     MetricResults(m) => assert_eq(m.series.length(), 12)
     _ => fail("expected metric results")
+  }
+  let top2 = @moontraceql.execute(
+    store, "{} | count_over_time() by (resource.service.name) | topk(2) with (exemplars = true)",
+  )
+  match top2 {
+    MetricResults(m) => {
+      assert_eq(m.series.length(), 2)
+      assert_true(m.series[0].exemplars.length() >= 1)
+    }
+    _ => fail("expected topk(2) with exemplars")
   }
 
   // 5. Lossless canonical formatting and static lint
@@ -92,6 +116,6 @@ test "readme: query microservices and AI agent OTLP traces with Tempo 2.9.x sema
 }
 ```
 
-## Scope & Known Limitations
+## Conformance & Benchmarks
 
-See [README.md](./README.md) for the full Tempo 2.9.x compatibility matrix, OTLP strict vs lenient ID rules, snapshot vs time-bucketed metrics boundary, and [BENCHMARKS.md](./BENCHMARKS.md) for reproducible performance measurements.
+See [README.md](./README.md) for the full Tempo 2.9.x (`v2.9.5`) compatibility matrix and ported official conformance suite, and [BENCHMARKS.md](./BENCHMARKS.md) for reproducible performance measurements.

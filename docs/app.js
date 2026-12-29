@@ -19,7 +19,7 @@ const I18N = {
     btnOpenWaterfall: "Open Waterfall",
     queryLabel: "TraceQL Expression",
     queryHint:
-      "Press Ctrl/Cmd + Enter to execute. Supports Tempo 2.9.x span:/trace: intrinsics, 6 attribute scopes, parent.*, 15 structural operators (including &>> bilateral and negated), aggregates, and snapshot TraceQL Metrics.",
+      "Press Ctrl/Cmd + Enter to execute. Full Tempo 2.9.5 TraceQL support: 22 intrinsics, 6 attribute scopes, arrayValue matching, 15 structural operators, spanset &&/||/by/coalesce pipelines, compare/topk/bottomk metrics, and with(...) hints.",
     tabResults: "Results & Linter",
     tabWaterfall: "Waterfall & Critical Path",
     tabDiff: "Trace Latency Diff",
@@ -103,7 +103,7 @@ const I18N = {
     btnOpenWaterfall: "定位到瀑布图",
     queryLabel: "TraceQL 查询表达式",
     queryHint:
-      "按 Ctrl/Cmd + Enter 执行。支持 Tempo 2.9.x 风格的 span:/trace: 内置字段、6 种属性作用域、parent.*、15 种结构算子（含 &>> 双侧与取反）、聚合管道与快照 TraceQL Metrics。",
+      "按 Ctrl/Cmd + Enter 执行。完整支持 Tempo 2.9.5 TraceQL：22 个内置字段、6 种属性作用域、arrayValue 数组匹配、15 种结构算子、spanset &&/||/by/coalesce 管道、compare/topk/bottomk 指标与 with(...) 查询提示。",
     tabResults: "查询结果与静态检查",
     tabWaterfall: "瀑布图与关键路径",
     tabDiff: "双链路延迟 Diff",
@@ -446,7 +446,7 @@ function syncRangeControlsUI() {
 }
 
 function queryLooksLikeMetrics(q) {
-  return /\|\s*(rate|count_over_time|avg_over_time|min_over_time|max_over_time|sum_over_time|quantile_over_time|histogram_over_time)\s*\(/.test(
+  return /\|\s*(rate|count_over_time|avg_over_time|min_over_time|max_over_time|sum_over_time|quantile_over_time|histogram_over_time|compare)\s*\(/.test(
     q,
   );
 }
