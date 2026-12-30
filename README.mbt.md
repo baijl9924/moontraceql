@@ -1,6 +1,6 @@
-# MoonTraceQL (`baijl9924/moontraceql`, v0.3.0)
+# MoonTraceQL (`baijl9924/moontraceql`, v0.3.1)
 
-Pure-MoonBit OpenTelemetry TraceQL v2 query engine aligned with Grafana Tempo `v2.9.5` language semantics, with a static semantic validator and linter (`--strict-tempo`), canonical formatter, reusable `CompiledQuery` API, bounded RE2-compatible Thompson NFA regex engine, OTLP/Jaeger/Zipkin trace importers, cross-trace `span.links` lookup, critical-path analyzer, trace latency diff tool, and cross-target CLI. Zero external dependencies, compiling to WasmGC, Wasm, JavaScript, and Native.
+Pure-MoonBit TraceQL query engine aligned with Grafana Tempo `v2.9.5` language semantics for OpenTelemetry OTLP, Jaeger JSON, and Zipkin v2 traces, with a static semantic validator and linter (`--strict-tempo`), canonical formatter, reusable `CompiledQuery` API, configurable `EvalLimits`, bounded Go RE2-compatible Thompson NFA regex engine, cross-trace `span.links` lookup, critical-path analyzer, trace latency diff tool, and cross-target CLI. Zero external dependencies, compiling to WasmGC, Wasm, JavaScript, and Native.
 
 Live browser playground: https://baijl9924.github.io/moontraceql/
 
@@ -160,4 +160,4 @@ test "readme: query microservices and AI agent OTLP traces with Tempo v2.9.5 sem
 
 ## Conformance, Benchmarks, and Releases
 
-See [CONFORMANCE.md](./CONFORMANCE.md) for the Grafana Tempo `v2.9.5` clause-by-clause conformance report and differential audit ledger, [BENCHMARKS.md](./BENCHMARKS.md) for release measurements, [CHANGELOG.md](./CHANGELOG.md) for release notes, and [THIRD_PARTY_NOTICES.md](./THIRD_PARTY_NOTICES.md) for license provenance.
+See [CONFORMANCE.md](./CONFORMANCE.md) for the Grafana Tempo `v2.9.5` clause-by-clause conformance report and differential audit ledger, [RESOURCE_LIMITS.md](./RESOURCE_LIMITS.md) for evaluation bounds, [BENCHMARKS.md](./BENCHMARKS.md) for release measurements, [CHANGELOG.md](./CHANGELOG.md) for release notes, and [THIRD_PARTY_NOTICES.md](./THIRD_PARTY_NOTICES.md) for license provenance.

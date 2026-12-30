@@ -1,6 +1,6 @@
 name = "baijl9924/moontraceql"
 
-version = "0.3.0"
+version = "0.3.1"
 
 readme = "README.mbt.md"
 
@@ -21,4 +21,4 @@ keywords = [
 
 preferred_target = "wasm-gc"
 
-description = "Pure MoonBit OpenTelemetry TraceQL v2 query engine, static linter, formatter, linear-time NFA regex engine, OTLP/JSON parser, critical-path analyzer, and CLI."
+description = "Pure MoonBit Grafana Tempo v2.9.5 TraceQL query engine for OpenTelemetry, Jaeger, and Zipkin traces, with static linter, formatter, bounded Thompson NFA regex engine, critical-path analyzer, and CLI."

@@ -2,17 +2,17 @@ import * as engine from "./moontraceql_engine.js";
 
 const I18N = {
   en: {
-    subtitle: "Pure-MoonBit OpenTelemetry TraceQL v2 Engine (Client-Side JS Build)",
+    subtitle: "Pure-MoonBit Grafana Tempo v2.9.5 TraceQL Engine (Client-Side JS Build)",
     engineReady: "MoonBit JS Engine Ready",
-    heroTitle: "Interactive TraceQL v2 Playground",
+    heroTitle: "Interactive TraceQL Playground",
     heroDesc:
-      "Run OpenTelemetry TraceQL v2 queries, static performance linting, critical-path waterfall analysis, latency diffing, and bounded Thompson NFA regex benchmarks directly in your browser. Zero backend, zero external dependencies.",
+      "Run Grafana Tempo v2.9.5 compatible TraceQL queries over OpenTelemetry, Jaeger, and Zipkin traces, with static performance linting, critical-path waterfall analysis, latency diffing, and bounded Thompson NFA regex benchmarks directly in your browser. Zero backend, zero external dependencies.",
     kpiTraces: "Traces",
     kpiSpans: "Spans",
     kpiServices: "Services",
     kpiErrors: "Error Spans",
     kpiLatency: "Eval / Total",
-    queryHeading: "TraceQL v2 Query & Presets",
+    queryHeading: "TraceQL Query & Presets",
     staleBadge: "Edited · press Run",
     btnShare: "Share URL",
     copied: "Copied",
@@ -97,17 +97,17 @@ const I18N = {
       `Snapshot metric ${name} produced ${seriesCount} series.`,
   },
   zh: {
-    subtitle: "纯 MoonBit OpenTelemetry TraceQL v2 引擎（浏览器端编译实跑）",
+    subtitle: "纯 MoonBit Grafana Tempo v2.9.5 TraceQL 引擎（浏览器端编译实跑）",
     engineReady: "MoonBit JS 引擎已就绪",
     heroTitle: "MoonTraceQL 交互式在线演练场",
     heroDesc:
-      "直接在浏览器中运行 MoonBit 编译生成的 TraceQL v2 查询引擎、静态性能 Linter、关键路径瀑布图、双链路延迟 Diff 与有界 Thompson NFA 正则实测。零后端、零外部依赖。",
+      "直接在浏览器中运行 MoonBit 编译生成的 Grafana Tempo v2.9.5 兼容 TraceQL 查询引擎、静态性能 Linter、关键路径瀑布图、双链路延迟 Diff 与有界 Thompson NFA 正则实测。零后端、零外部依赖。",
     kpiTraces: "链路数",
     kpiSpans: "Span 数",
     kpiServices: "服务数",
     kpiErrors: "报错 Span",
     kpiLatency: "求值 / 总耗时",
-    queryHeading: "TraceQL v2 查询与预设场景",
+    queryHeading: "TraceQL 查询与预设场景",
     staleBadge: "已修改 · 点击运行",
     btnShare: "分享链接",
     copied: "已复制",

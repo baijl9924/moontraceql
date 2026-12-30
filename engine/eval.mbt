@@ -17,6 +17,28 @@ pub impl Show for EvalError with fn output(self, logger) {
 }
 
 ///|
+/// Configurable evaluation resource caps to bound work on untrusted inputs.
+/// A zero or negative field disables that individual cap.
+#derive(Eq, Debug)
+pub(all) struct EvalLimits {
+  max_traces : Int32
+  max_spans_per_trace : Int32
+  max_metric_series : Int32
+  max_range_buckets : Int32
+}
+
+///|
+/// Returns the default conservative resource bounds used by `eval` and `eval_range_metrics`.
+pub fn EvalLimits::default() -> EvalLimits {
+  {
+    max_traces: 100_000,
+    max_spans_per_trace: 100_000,
+    max_metric_series: 10_000,
+    max_range_buckets: MAX_RANGE_BUCKETS,
+  }
+}
+
+///|
 /// A single projected span row (populated for every matched span, enriched by `select(...)`).
 #derive(Eq, Debug)
 pub(all) struct SelectedRow {
@@ -1675,12 +1697,24 @@ fn eval_with_plan(
   plan : ParsedPipelinePlan,
   hint_cfg : HintConfig,
   regex_cache : Map[String, @regex.Regex],
+  limits : EvalLimits,
 ) -> EvalOutput raise EvalError {
+  if limits.max_traces > 0 && store.traces.length() > limits.max_traces {
+    raise RuntimeError(
+      "Trace count \{store.traces.length()} exceeds EvalLimits.max_traces (\{limits.max_traces})",
+    )
+  }
   let apply_sampling = !(plan.metrics_stage is None)
   let matched_traces : Array[MatchedTrace] = []
   let matched_starts : Array[Int64] = []
   for i = 0; i < store.traces.length(); i = i + 1 {
     let trace = store.traces[i]
+    if limits.max_spans_per_trace > 0 &&
+      trace.spans.length() > limits.max_spans_per_trace {
+      raise RuntimeError(
+        "Span count \{trace.spans.length()} in trace `\{trace.trace_id}` exceeds EvalLimits.max_spans_per_trace (\{limits.max_spans_per_trace})",
+      )
+    }
     if apply_sampling &&
       !should_keep_sample(trace.trace_id, hint_cfg.trace_sample) {
       continue
@@ -1760,19 +1794,25 @@ fn eval_with_plan(
   }
 
   match plan.metrics_stage {
-    Some((mfunc, attr_opt, group_by)) =>
-      MetricResults(
-        eval_metrics(
-          store,
-          matched_traces,
-          mfunc,
-          attr_opt,
-          group_by,
-          plan.second_stage,
-          hint_cfg,
-          regex_cache,
-        ),
+    Some((mfunc, attr_opt, group_by)) => {
+      let mres = eval_metrics(
+        store,
+        matched_traces,
+        mfunc,
+        attr_opt,
+        group_by,
+        plan.second_stage,
+        hint_cfg,
+        regex_cache,
       )
+      if limits.max_metric_series > 0 &&
+        mres.series.length() > limits.max_metric_series {
+        raise RuntimeError(
+          "Metric series count \{mres.series.length()} exceeds EvalLimits.max_metric_series (\{limits.max_metric_series})",
+        )
+      }
+      MetricResults(mres)
+    }
     None =>
       if hint_cfg.most_recent && matched_traces.length() > 1 {
         let order : Array[Int32] = []
@@ -1797,6 +1837,7 @@ fn eval_with_plan(
 pub fn eval_prepared(
   store : @model.TraceStore,
   prepared : PreparedQuery,
+  limits~ : EvalLimits = EvalLimits::default(),
 ) -> EvalOutput raise EvalError {
   eval_with_plan(
     store,
@@ -1804,6 +1845,7 @@ pub fn eval_prepared(
     prepared.plan,
     prepared.hint_cfg,
     prepared.regex_cache,
+    limits,
   )
 }
 
@@ -1813,9 +1855,10 @@ pub fn eval_prepared(
 pub fn eval(
   store : @model.TraceStore,
   query : @ast.Query,
+  limits~ : EvalLimits = EvalLimits::default(),
 ) -> EvalOutput raise EvalError {
   let regex_cache : Map[String, @regex.Regex] = Map([])
   let plan = build_pipeline_plan(query)
   let hint_cfg = extract_hints(query.hints)
-  eval_with_plan(store, query, plan, hint_cfg, regex_cache)
+  eval_with_plan(store, query, plan, hint_cfg, regex_cache, limits)
 }

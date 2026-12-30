@@ -26,13 +26,13 @@ pub fn diff_traces(@model.Trace, @model.Trace) -> @engine.TraceDiffReport
 
 pub fn eval_output_to_json(@engine.EvalOutput) -> @json.Json
 
-pub fn execute(@model.TraceStore, String, strict_tempo? : Bool) -> @engine.EvalOutput raise QueryError
+pub fn execute(@model.TraceStore, String, strict_tempo? : Bool, limits? : @engine.EvalLimits) -> @engine.EvalOutput raise QueryError
 
-pub fn execute_compiled(@model.TraceStore, CompiledQuery) -> @engine.EvalOutput raise QueryError
+pub fn execute_compiled(@model.TraceStore, CompiledQuery, limits? : @engine.EvalLimits) -> @engine.EvalOutput raise QueryError
 
-pub fn execute_range(@model.TraceStore, String, step_ns~ : Int64, start_ns? : Int64?, end_ns? : Int64?, empty_policy? : @engine.EmptyBucketPolicy, strict_tempo? : Bool) -> @engine.RangeMetricsResult raise QueryError
+pub fn execute_range(@model.TraceStore, String, step_ns~ : Int64, start_ns? : Int64?, end_ns? : Int64?, empty_policy? : @engine.EmptyBucketPolicy, strict_tempo? : Bool, limits? : @engine.EvalLimits) -> @engine.RangeMetricsResult raise QueryError
 
-pub fn execute_range_compiled(@model.TraceStore, CompiledQuery, step_ns~ : Int64, start_ns? : Int64?, end_ns? : Int64?, empty_policy? : @engine.EmptyBucketPolicy) -> @engine.RangeMetricsResult raise QueryError
+pub fn execute_range_compiled(@model.TraceStore, CompiledQuery, step_ns~ : Int64, start_ns? : Int64?, end_ns? : Int64?, empty_policy? : @engine.EmptyBucketPolicy, limits? : @engine.EvalLimits) -> @engine.RangeMetricsResult raise QueryError
 
 pub fn execute_unchecked(@model.TraceStore, String) -> @engine.EvalOutput raise QueryError
 

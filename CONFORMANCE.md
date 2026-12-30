@@ -1,75 +1,74 @@
 # Grafana Tempo v2.9.5 Conformance Report
 
-MoonTraceQL (`v0.3.0`) targets full language compatibility with Grafana Tempo `v2.9.5` TraceQL v2 across lexing, grammar, operator precedence, static validation, spanset and structural evaluation, OTLP attribute matching, two-stage TraceQL Metrics, and query hints.
+MoonTraceQL (`v0.3.1`) targets complete language compatibility with Grafana Tempo `v2.9.5` TraceQL across lexing, grammar, operator precedence, static validation, spanset and structural evaluation, OTLP attribute matching, two-stage TraceQL Metrics, and query hints.
 
-This document records the exact compatibility scope, every difference resolved between `v0.2.0` and `v0.3.0`, black-box differential verification counts against real Grafana Tempo `v2.9.5`, strict mode enforcement (`E007`), and architectural boundaries.
+This report documents the compatibility endpoint, every `v0.2.0` difference resolved in `v0.3.x`, black-box differential verification counts under `strict_tempo=true`, Go RE2 regex parity, strict mode vs optional extensions, storage/architecture boundaries, and the separate quarantine ledger of confirmed upstream Tempo `v2.9.5` bugs.
 
 ## Compatibility Endpoint
 
-The compatibility target for MoonTraceQL is the complete Grafana Tempo `v2.9.5` TraceQL v2 query language running against in-memory OpenTelemetry OTLP/JSON and Collector NDJSON trace stores.
+The compatibility target is the complete Grafana Tempo `v2.9.5` TraceQL language surface running against in-memory OpenTelemetry OTLP, Jaeger JSON, and Zipkin v2 trace stores.
 
-- Default mode executes all valid Grafana Tempo `v2.9.5` TraceQL queries identically to Tempo `v2.9.5` while also allowing optional MoonTraceQL extensions (`parent`, `parent.*`, `childCount`, scalar-to-scalar arithmetic/pipelines, hex literals, and `by(...)` with more than 7 attributes).
-- Strict Tempo mode (`strict_tempo=true`, CLI `--strict-tempo`, or the Playground checkbox) rejects every optional extension with static diagnostic `E007`, restricting accepted queries strictly to the Grafana Tempo `v2.9.5` language surface.
+- Strict Tempo mode (`strict_tempo=true`, CLI `--strict-tempo`, or the Playground checkbox) rejects every optional MoonTraceQL extension with static diagnostic `E007`, restricting accepted queries strictly to the Grafana Tempo `v2.9.5` language surface.
+- Default mode executes all valid Grafana Tempo `v2.9.5` TraceQL queries with identical semantics (none of the optional extensions collide with valid Tempo `v2.9.5` syntax or intrinsics) while also permitting opt-out extensions (`parent`, `parent.*`, `childCount`, scalar-to-scalar arithmetic/pipelines, hex literals, and `by(...)` with more than 7 attributes).
 
 ## Clause-by-Clause Conformance Matrix
 
-| Area | Tempo v2.9.5 Behavior | Status in v0.3.0 | Verification Suite |
+| Area | Tempo v2.9.5 Behavior | Status in v0.3.1 | Verification Suite |
 | :--- | :--- | :--- | :--- |
-| Unquoted attribute identifiers | Contiguous keys after `.` or `<scope>.` accept `/`, `-`, `+`, `*`, `%`, `:`, `_`, `.`, and leading digits after a scope prefix (e.g. `resource.app.kubernetes.io/name`, `.a+1`, `span.1abc`), while whitespace separates arithmetic (`.a + 1`). | Aligned | `tempo_v295_conformance_test.mbt`, `verify_conformance.mjs` (#18), 5,200-query differential run |
-| Precedence (`-` vs `^`, `&&` vs `\|\|`) | Exponentiation binds tighter than unary `-` (`-2 ^ 2 = -4`, `(-2) ^ 2 = 4`, `2 ^ -1 = 0.5`, right-associative `2 ^ 3 ^ 2 = 512`). Logical `&&` and `\|\|` share equal precedence and associate left-to-right in both field and spanset expressions. | Aligned | `tempo_v295_conformance_test.mbt`, `traceql_v2_spec_test.mbt`, 5,200-query differential run |
-| `nil` grammar and chained comparisons | `{ .attr = nil }` is rejected at parse time; `nil = nil` and `nil != nil` evaluate to `false`; `x != nil` and `nil != x` test existence; chained comparisons after `nil !=` (`nil != .a = true`, `nil != (.a + .b)`) are accepted and evaluated left-to-right. | Aligned | `tempo_v295_conformance_test.mbt`, `traceql_v2_spec_test.mbt`, 5,200-query differential run |
-| Scalar filter literal grammar | Scalar filters (`count()`, `avg()`, `min()`, `max()`, `sum()`) accept only numeric or duration literals; string and boolean literals such as `max(name) = "foo"` or `count() > "many"` fail at parse time. | Aligned | `tempo_v295_conformance_test.mbt`, `linter/linter_test.mbt`, 5,200-query differential run |
-| Regex (`=~`, `!~`) | Full-string anchored matching (`^...$`) with single-line mode `(?s)` enabled by default (`.` matches newlines unless `(?-s)` is specified), Go/RE2 inline flags `(?imsU)` / `(?-imsU)` / `(?flags:...)`, named groups, POSIX and Unicode classes, bounded linear-time Thompson NFA. | Aligned | `tempo_v295_conformance_test.mbt`, `regex/regex_edge_test.mbt`, `regex/redos_test.mbt` |
-| Empty string intrinsics | Unset `statusMessage`, `instrumentation:name`, and `instrumentation:version` resolve to `""` (empty string) rather than `nil`. | Aligned | `tempo_v295_conformance_test.mbt`, 5,200-query differential run |
-| Boolean logic with `nil` / non-bool | Non-boolean filter expressions evaluate to falsy; `!` on `nil` yields `nil` (non-matching); `&&` and `\|\|` evaluate both operands and return `false` when either side is `nil` or non-boolean (`Nil \|\| true` is `false`, `(Nil \|\| Nil) \|\| true` is `true`, `!(Nil \|\| true)` is `true`). | Aligned | `tempo_v295_conformance_test.mbt`, 5,200-query differential run |
-| Multi-event, multi-link, and `arrayValue` | Existential ANY matching across all comparison operators (`=`, `!=`, `=~`, `!~`, `<`, `<=`, `>`, `>=`) in forward and symmetric directions. Empty `event:name`, `link:traceID`, and `link:spanID` arrays return `nil` on comparison, matching Tempo's empty `TypeStringArray` behavior. | Aligned | `tempo_v295_conformance_test.mbt`, `stress_test.mbt`, 5,200-query differential run |
-| Structural operators and orphan spans | All 15 structural operators (`>>`, `>`, `<<`, `<`, `~`, negated `!` forms, bilateral `&` forms) plus spanset `&&` / `\|\|`, `by(...)`, `coalesce()`, `select(...)`, and parenthesized spanset pipelines. Orphan spans whose `parentSpanId` is missing from the trace receive `(0, 0, 0)` for `(nestedSetLeft, nestedSetRight, nestedSetParent)` and do not participate in positive rooted structural edges. | Aligned | `tempo_v295_conformance_test.mbt`, `tempo_conformance_test.mbt`, 5,200-query differential run |
-| TraceQL Metrics and Log2 bucketing | All 9 first-stage functions (`rate`, `count_over_time`, `avg_over_time`, `min_over_time`, `max_over_time`, `sum_over_time`, multi-quantile `quantile_over_time`, `histogram_over_time`, `compare`) plus second-stage `topk`/`bottomk` and `with(...)` hints (`sample`, `trace_sample`, `span_sample`, `exemplars`, `most_recent`). Duration metrics report values in seconds; `histogram_over_time` uses Tempo's `Log2Bucketize` (`2^ceil(log2(v))` for `v >= 2`, scaled by `1e-9` for durations); `quantile_over_time` uses Tempo's Log2 exponential-bucket interpolation `(upper / 2) * 2^((max(1, ceil(p * N)) - cum) / count)`. | Aligned | `tempo_v295_conformance_test.mbt`, `conformance_test.mbt`, 60-query metrics differential run |
-| Resource and safety guards | Parser recursion depth cap (`MAX_PARSE_DEPTH = 128`), bounded Thompson NFA (`MAX_PATTERN_LEN = 4096`, `MAX_GROUP_DEPTH = 64`, `MAX_NFA_INSTRUCTIONS = 8192`, `MAX_EMIT_STEPS = 16384`), range bucket cap (`MAX_RANGE_BUCKETS = 1024`), iterative Euler-tour indexing, strict OTLP 32/16-hex ID mode, lossless 64-bit integer parsing. | Enforced | `tempo_v295_conformance_test.mbt`, `regex/redos_test.mbt`, `verify_conformance.mjs` |
+| Spanset logical `&&` / `\|\|` and structural operators | First-class grouped spanset pipeline model (`Array[EvalSpanset]`). Both spanset-level (`{ A } && { B }`, `{ A } \|\| { B }`) and filter-level (`{ .a && .b }`) logical operators share equal precedence and associate left-to-right; spanset `&&` and `\|\|` merge deduplicated spans per spanset with zero caveats. All 15 structural operators (`>>`, `>`, `<<`, `<`, `~`, negated `!` forms, bilateral `&` forms) execute in `O(N)` per trace via precomputed Euler-tour order, `parent_index`, and sibling buckets, requiring `coalesce()` before joining multi-spanset groups. | Aligned | `tempo_conformance_test.mbt`, `property_and_edge_test.mbt` (450 random-tree brute-force oracle checks), 5,189-query differential suite |
+| Unquoted attribute identifiers | Contiguous keys after `.` or `<scope>.` accept `/`, `-`, `+`, `*`, `%`, `:`, `_`, `.`, and leading digits after a scope prefix (`resource.app.kubernetes.io/name`, `.a+1`, `span.1abc`), while whitespace separates arithmetic (`.a + 1`). | Aligned | `tempo_v295_conformance_test.mbt`, `verify_conformance.mjs` (#21), 5,189-query differential suite |
+| Precedence (`-` vs `^`, `&&` vs `\|\|`) | Exponentiation binds tighter than unary `-` (`-2 ^ 2 = -4`, `(-2) ^ 2 = 4`, `2 ^ -1 = 0.5`, right-associative `2 ^ 3 ^ 2 = 512`). | Aligned | `tempo_v295_conformance_test.mbt`, `traceql_v2_spec_test.mbt`, 5,189-query differential suite |
+| `nil` grammar and chained comparisons | `{ .attr = nil }` is rejected at parse time; `nil = nil` and `nil != nil` evaluate to `false`; `x != nil` and `nil != x` test existence; chained comparisons after `nil !=` (`nil != .a = true`, `nil != (.a + .b)`) evaluate left-to-right. | Aligned | `tempo_v295_conformance_test.mbt`, 5,189-query differential suite, 260-query negative suite |
+| Scalar filter literal grammar | Scalar filters (`count()`, `avg()`, `min()`, `max()`, `sum()`) accept only numeric or duration literals; string and boolean literals (`max(name) = "foo"`, `count() > "many"`) fail at parse time. | Aligned | `tempo_v295_conformance_test.mbt`, `linter/linter_test.mbt`, 260-query negative suite |
+| Regex (`=~`, `!~`) vs Go `regexp` (RE2) | Full-string anchored matching (`^...$`) with single-line mode `(?s)` enabled by default (matching Tempo/PromQL; use `(?-s)` to keep `.` from crossing newlines). Matches Go RE2 linear-time regular semantics: inline/scoped flags `(?imsU)`/`(?-imsU)`/`(?flags:...)`, named groups `(?P<name>...)`, `\A`/`\z`/`\b`/`\B`, `\Q...\E`, `\xHH`/`\x{...}`, POSIX classes `[[:alpha:]]`..`[[:xdigit:]]`, Unicode classes `\p{...}`/`\P{...}`, and rejects non-regular PCRE backreferences (`\1`) and lookaround (`(?=...)`) just as Go RE2 does. | Aligned | `regex/regex_edge_test.mbt`, `regex/redos_test.mbt`, 520-case Go RE2 differential suite |
+| Empty string intrinsics | Unset `statusMessage`, `instrumentation:name`, and `instrumentation:version` resolve to `""` rather than `nil`. | Aligned | `tempo_v295_conformance_test.mbt`, 5,189-query differential suite |
+| Boolean logic with `nil` / non-bool | Non-boolean filter expressions evaluate to falsy; `!` on `nil` yields `nil` (non-matching); `&&` and `\|\|` evaluate both operands and return `false` when either side is `nil` or non-boolean (`Nil \|\| true` is `false`, `(Nil \|\| Nil) \|\| true` is `true`, `!(Nil \|\| true)` is `true`). | Aligned | `tempo_v295_conformance_test.mbt`, 5,189-query differential suite |
+| Multi-event, multi-link, and `arrayValue` | Existential ANY matching across all comparison operators (`=`, `!=`, `=~`, `!~`, `<`, `<=`, `>`, `>=`) in forward and symmetric directions. Empty `event:name`, `link:traceID`, and `link:spanID` arrays return `nil` on comparison. | Aligned | `tempo_v295_conformance_test.mbt`, `stress_test.mbt`, 5,189-query differential suite |
+| Orphan spans and nested-set intrinsics | All 20 documented Tempo `v2.9.5` intrinsics (`span:*`, `trace:*`, `event:*`, `link:*`, `instrumentation:*`, `nestedSetLeft`, `nestedSetRight`, `nestedSetParent`). Orphan spans (missing or cyclic `parentSpanId`) receive `(0, 0, 0)` for `(nestedSetLeft, nestedSetRight, nestedSetParent)` and do not participate in positive rooted structural edges. | Aligned | `tempo_v295_conformance_test.mbt`, `property_and_edge_test.mbt`, 5,189-query differential suite |
+| Two-stage TraceQL Metrics and query hints | All 9 first-stage functions (`rate`, `count_over_time`, `avg_over_time`, `min_over_time`, `max_over_time`, `sum_over_time`, single/multi `quantile_over_time`, `histogram_over_time`, `compare`), second-stage `topk`/`bottomk`, and `with(...)` hints (`sample`, `trace_sample`, `span_sample`, `exemplars`, `most_recent`). Duration metrics report in seconds; `histogram_over_time` uses power-of-2 logarithmic bucketing (`2^ceil(log2(v))` for `v >= 2`, scaled by `1e-9` for durations); `quantile_over_time` interpolates exponentially between consecutive non-empty bucket bounds (`lower * (upper / lower)^((max(1, ceil(p * N)) - cum) / count)`, with `lower = upper / 2` for the first bucket). | Aligned | `tempo_v295_conformance_test.mbt`, `conformance_test.mbt`, 260-query metrics differential suite |
+| Resource limits and safety bounds | Parser depth cap (`MAX_PARSE_DEPTH = 128`), bounded Thompson NFA (`MAX_PATTERN_LEN = 4096`, `MAX_GROUP_DEPTH = 64`, `MAX_NFA_INSTRUCTIONS = 8192`, `MAX_EMIT_STEPS = 16384`), configurable `@engine.EvalLimits` (`max_traces`, `max_spans_per_trace`, `max_metric_series`, `max_range_buckets` default 1,024), iterative Euler-tour indexing. See [RESOURCE_LIMITS.md](./RESOURCE_LIMITS.md). | Enforced | `property_and_edge_test.mbt`, `regex/redos_test.mbt` |
 
-## Previously Open v0.2.0 Differences Now Closed in v0.3.0
+## Black-Box Differential Audit Ledger (Executed Under `strict_tempo=true`)
 
-All 11 syntax, validation, runtime, and metrics discrepancies documented under `Known Differences` in `v0.2.0` have been resolved:
+All differential checks below were executed externally against a locally compiled Grafana Tempo `v2.9.5` binary and Go's standard library `regexp` (RE2) engine (kept strictly outside this repository; zero Tempo source or test files exist in this repository). The conformance corpus excludes the 5 confirmed upstream Tempo `v2.9.5` implementation defects documented in the quarantine table below, which are verified separately.
 
-1. Unary negation vs exponentiation precedence (`-2 ^ 2 = -4`, `2 ^ -1 = 0.5`).
-2. Unquoted contiguous attribute keys containing `/`, `+`, `-`, `*`, `%`, `:`, and leading digits after scope prefixes (`resource.app.kubernetes.io/name`, `.a+1`, `span.1abc`).
-3. Chained comparisons after `nil !=` (`nil != .a = true`, `nil != (.a + .b)`).
-4. Parse-time rejection of non-numeric scalar filter literals (`max(name) = "foo"`, `count() > "many"`).
-5. Default single-line regex mode `(?s)` with `.` matching newlines unless `(?-s)` is active.
-6. Empty `statusMessage`, `instrumentation:name`, and `instrumentation:version` resolving to `""` rather than `nil`.
-7. Multi-event and multi-link `!=` / `!~` existential matching and empty intrinsic array `nil` semantics.
-8. Strict boolean `&&` / `||` / `!` evaluation with `nil` and non-boolean operands.
-9. Orphan span `(0, 0, 0)` nested-set coordinates and exclusion from positive structural joins.
-10. Duration metrics reported in seconds instead of nanoseconds.
-11. `histogram_over_time` and `quantile_over_time` aligned to Tempo `v2.9.5` power-of-2 Log2 bucketing and exponential-bucket quantile interpolation.
-
-## Black-Box Differential Audit Ledger (vs. Real Grafana Tempo v2.9.5)
-
-Verification was executed against a locally compiled Grafana Tempo `v2.9.5` Go black-box oracle (kept strictly outside this repository; zero Tempo source or test code is copied into this repository).
-
-| Audit Suite | Reference Oracle | Total Cases | Agreement | Notes |
+| Audit Suite | Reference Oracle | Total Cases | Agreement | Exact Accounting Notes |
 | :--- | :--- | ---: | ---: | :--- |
-| Search, parse, validate, precedence, regex, structural, orphan, and spanset pipeline queries | `tempo v2.9.5` `traceql.Parse` + `traceql.Validate` + `traceql.Compile` | 5,200 | 5,200 / 5,200 (100.00%) | 0 parse/validate status diffs, 0 span-match diffs across valid and invalid queries |
-| Canonical formatter semantic invariance and idempotence | `eval(format(q)) == eval(q)` and `format(format(q)) == format(q)` | 5,189 | 5,189 / 5,189 (100.00%) | Run across every valid query from the 5,200-query corpus |
-| TraceQL Metrics differential parity | `tempo v2.9.5` `vparquet5` WAL + `CompileMetricsQueryRange` + `AggregateModeFinal` | 60 | 60 / 60 (100.00%) | Exact numeric agreement within `< 1e-9` across `count`, `avg`, `min`, `max`, `sum`, single/multi `quantile_over_time`, `histogram_over_time`, `by(...)`, `topk`, `bottomk`, and structural+metrics |
-| Native / WasmGC / Wasm / JS unit and conformance suites | Original MoonBit tests + `scripts/verify_conformance.mjs` | 142 (144 on JS) + 21 ESM checks | 100.00% | Executed with `--deny-warn` on all four compilation targets in CI |
+| Valid search, parse, validate, precedence, structural, orphan, and spanset pipeline queries | Tempo `v2.9.5` (`traceql.Parse` + `Validate` + `Compile`) under `strict_tempo=true` | 5,189 | 5,189 / 5,189 (100.00%) | 0 status diffs, 0 span-match diffs across valid bug-free conformance corpus |
+| Canonical formatter semantic invariance and idempotence | `eval(format(q)) == eval(q)` and `format(format(q)) == format(q)` under `strict_tempo=true` | 5,189 | 5,189 / 5,189 (100.00%) | Exact 1:1 match with all 5,189 valid queries above (0 dropped queries) |
+| Negative and invalid query rejection parity | Tempo `v2.9.5` parse/validate/metrics rejection vs MoonTraceQL `strict_tempo=true` | 260 | 258 / 260 (99.23%) | Covers syntax errors, `= nil`, non-numeric scalar filters, invalid RE2, type errors, `by(...) > 7`, and all `E007` extensions. The only 2 diffs are `{} \| count_over_time() by (childCount)` and `{} \| avg_over_time(childCount)`, where Tempo rejects `childCount` in search yet omits validation in metrics (returning empty), while MoonTraceQL `strict_tempo=true` rejects `childCount` consistently with `E007`. |
+| TraceQL Metrics numeric parity | Tempo `v2.9.5` (`vparquet5` WAL + `CompileMetricsQueryRange` + `AggregateModeFinal`) under `strict_tempo=true` | 260 | 260 / 260 (100.00%) | Exact numeric agreement within `< 1e-9` across all metric functions, single/multi quantiles (including non-adjacent power-of-2 bucket gaps), Log2 histograms, multi-label `by(...)`, `topk`/`bottomk`, and structural+metrics |
+| Go RE2 regex parity | Go stdlib `regexp.Compile("^(?s:" + pat + ")$")` vs MoonTraceQL Thompson NFA | 520 | 520 / 520 (100.00%) | Covers flags `(?imsU)`, `(?-s)`, `(?i:...)`, `(?P<name>...)`, `\p{L}`/`\p{Han}`/`\P{N}`, POSIX classes, `\b`/`\B`/`\A`/`\z`, `\Q...\E`, `\x{...}`, and invalid syntax / PCRE backreference (`\1`) / lookaround rejections |
+| In-repo CI unit, conformance, and randomized property tests | `moon test --deny-warn` on 4 targets x 3 OSes + `scripts/verify_conformance.mjs` | 146 (148 JS) + 21 ESM | 100.00% | Includes 2 JS-only `web/bridge_test.mbt` tests (146 + 2 = 148 on JS), 450 randomized structural operator oracle checks (30 random multi-root/orphan trees x 15 operators), and 40 formatter round-trip invariants |
 
 ## Strict Tempo Mode vs. Optional Extensions
 
 | Feature | Default Mode | Strict Tempo Mode (`strict_tempo=true` / `--strict-tempo`) |
 | :--- | :--- | :--- |
-| All Grafana Tempo `v2.9.5` TraceQL v2 queries | Allowed | Allowed |
+| All Grafana Tempo `v2.9.5` TraceQL queries | Allowed | Allowed |
 | `parent`, `parent.<intrinsic>`, `parent.<scope>.<attr>` | Allowed (extension) | Rejected (`E007`) |
 | `childCount` intrinsic | Allowed (extension) | Rejected (`E007`) |
 | Scalar-to-scalar arithmetic (`count() + 1 > 1`, `min(.a) < max(duration)`) | Allowed (extension) | Rejected (`E007`) |
 | Scalar pipeline expressions (`({ ... } \| count()) = 1`) | Allowed (extension) | Rejected (`E007`) |
 | Metrics `by(...)` with more than 7 attributes | Allowed (extension) | Rejected (`E007`) |
 
-## Architectural Boundaries and Un-replicated Upstream Tempo Bugs
+## Quarantined Upstream Tempo v2.9.5 Implementation Defects
 
-These items are deliberate system boundaries rather than missing language features:
+These 5 query-evaluation behaviors are confirmed implementation defects in Grafana Tempo `v2.9.5` (tested separately from the 5,189-query conformance corpus so they are neither silently hidden nor falsely replicated):
 
-- In-memory OTLP store vs. distributed Parquet storage: MoonTraceQL evaluates over loaded OTLP JSON and Collector NDJSON stores in memory (with a 1,024-bucket cap on range queries) rather than Tempo's distributed Go backend and `vparquet5` block pre-filter. Queries such as `{ !(.attr != nil) }` or `{ !(status = ok) }` evaluate cleanly per span without storage-layer block skipping.
-- Upstream Tempo `v2.9.5` bugs intentionally not replicated: integer exponentiation operand reversal (`2 ^ 3` evaluates to `9` in Tempo `v2.9.5`; MoonTraceQL returns `8`), integer division-by-zero panic (MoonTraceQL returns `nil`), `select()` before an aggregate returning empty, negative integer `avg()` anomalies, `Static.Add(nil, nil)` returning a non-nil sentinel in `nil != (.a + .b)`, whole-trace `got TypeNil` aborts on `!nullable_bool`, and bilateral `&>>`/`&<<` omitting participating spans.
-- Regex engine scope: bounded Thompson NFA covers Go/RE2 constructs used in TraceQL without exponential backtracking, and intentionally omits non-regular PCRE backreferences and lookaround assertions.
-- Input wire formats: supports OpenTelemetry OTLP/JSON, Collector NDJSON, Jaeger JSON (`data[]` + `processes`), and Zipkin v2 span arrays (flat and nested `/api/v2/traces`) via `parse_traces_auto`.
+| Defect Pattern | Observed Tempo v2.9.5 Behavior | MoonTraceQL Behavior (Spec-Intended) |
+| :--- | :--- | :--- |
+| Integer exponentiation (`2 ^ 3`) | Reverses operands in integer pow (`2 ^ 3` evaluates to `9`; `(-2) ^ 2` evaluates to `0`) while float `2.0 ^ 3.0` evaluates to `8.0` | Evaluates `2 ^ 3 = 8`, `(-2) ^ 2 = 4`, `2 ^ -1 = 0.5` consistently for both integer and float operands |
+| Integer division or modulo by zero (`1 / 0`) | Panics inside Go integer evaluator | Evaluates safely to `nil` (non-matching) without crashing |
+| `select()` before an aggregate (`select(name) \| count() > 0`) | Returns empty spanset | Preserves projected spanset so downstream aggregates evaluate normally |
+| Negative integer `avg()` | Produces anomalous result on negative integer sums | Computes exact floating-point mean across all integer/float samples |
+| Bilateral `&>>` / `&<<` union operators | Omits participating spans in certain nested-set pairings | Returns both participating LHS and RHS spans (verified against brute-force parent-walk oracle on 30 random trees) |
+
+## Storage and Execution Architecture Boundaries
+
+These are non-language system boundaries inherent to a portable single-node library and browser engine:
+
+- In-memory trace store vs. distributed cluster storage: MoonTraceQL evaluates over loaded in-memory trace stores with configurable `@engine.EvalLimits` (default `1,024` range buckets, `100,000` traces/spans, `10,000` series) rather than Tempo's distributed Go backend and `vparquet5` columnar block pre-filter. Per-span negation such as `{ !(.attr != nil) }` or `{ !(status = ok) }` evaluates cleanly without storage-layer block skipping.
+- Text wire formats vs. binary OTLP/Protobuf: imports OpenTelemetry OTLP/JSON, Collector NDJSON, Jaeger JSON (`data[]` + `processes`), and Zipkin v2 span arrays (flat and nested `/api/v2/traces`). Binary OTLP/Protobuf wire decoding is out of scope for `v0.3.x`.
+- Structured `AnyValue` mapping: preserves `arrayValue`, `kvlistValue`, `bytesValue`, and exact 64-bit `intValue` on import and projection; TraceQL predicates match scalar and `arrayValue` elements, while `kvlistValue` and `bytesValue` support exact equality, `!= nil` existence checks, and JSON projection.
+- Bounded Thompson NFA resource caps: matches Go RE2 regular syntax within explicit caps (`MAX_PATTERN_LEN=4096`, `MAX_NFA_INSTRUCTIONS=8192`, `MAX_GROUP_DEPTH=64`) to guarantee linear-time execution without exponential backtracking.

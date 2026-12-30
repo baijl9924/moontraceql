@@ -414,6 +414,7 @@ pub fn eval_range_prepared(
   start_ns~ : Int64? = None,
   end_ns~ : Int64? = None,
   empty_policy~ : EmptyBucketPolicy = Auto,
+  limits~ : EvalLimits = EvalLimits::default(),
 ) -> RangeMetricsResult raise EvalError {
   eval_range_with_plan(
     store,
@@ -425,6 +426,7 @@ pub fn eval_range_prepared(
     start_ns~,
     end_ns~,
     empty_policy~,
+    limits~,
   )
 }
 
@@ -441,6 +443,7 @@ pub fn eval_range_metrics(
   start_ns~ : Int64? = None,
   end_ns~ : Int64? = None,
   empty_policy~ : EmptyBucketPolicy = Auto,
+  limits~ : EvalLimits = EvalLimits::default(),
 ) -> RangeMetricsResult raise EvalError {
   let plan = build_pipeline_plan(query)
   let hint_cfg = extract_hints(query.hints)
@@ -455,6 +458,7 @@ pub fn eval_range_metrics(
     start_ns~,
     end_ns~,
     empty_policy~,
+    limits~,
   )
 }
 
@@ -469,7 +473,13 @@ fn eval_range_with_plan(
   start_ns~ : Int64? = None,
   end_ns~ : Int64? = None,
   empty_policy~ : EmptyBucketPolicy = Auto,
+  limits~ : EvalLimits,
 ) -> RangeMetricsResult raise EvalError {
+  if limits.max_traces > 0 && store.traces.length() > limits.max_traces {
+    raise RuntimeError(
+      "Trace count \{store.traces.length()} exceeds EvalLimits.max_traces (\{limits.max_traces})",
+    )
+  }
   if step_ns <= 0L {
     raise InvalidQuery("Range metric `step` must be greater than 0ns")
   }
@@ -502,9 +512,14 @@ fn eval_range_with_plan(
   }
   let span_ns = range_end - range_start
   let bucket_count_64 = (span_ns + step_ns - 1L) / step_ns
-  if bucket_count_64 <= 0L || bucket_count_64 > MAX_RANGE_BUCKETS.to_int64() {
+  let max_buckets = if limits.max_range_buckets > 0 {
+    limits.max_range_buckets
+  } else {
+    MAX_RANGE_BUCKETS
+  }
+  if bucket_count_64 <= 0L || bucket_count_64 > max_buckets.to_int64() {
     raise InvalidQuery(
-      "Range query produces \{bucket_count_64} buckets (max \{MAX_RANGE_BUCKETS}); choose a larger step interval",
+      "Range query produces \{bucket_count_64} buckets (max \{max_buckets}); choose a larger step interval or adjust EvalLimits.max_range_buckets",
     )
   }
   let bucket_count = bucket_count_64.to_int()
@@ -770,6 +785,12 @@ fn eval_range_with_plan(
     bucket_count,
     plan.second_stage,
   )
+  if limits.max_metric_series > 0 &&
+    final_series.length() > limits.max_metric_series {
+    raise RuntimeError(
+      "Range metric series count \{final_series.length()} exceeds EvalLimits.max_metric_series (\{limits.max_metric_series})",
+    )
+  }
 
   {
     metric_name: metric_func_name(func),

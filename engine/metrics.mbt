@@ -146,8 +146,9 @@ fn tempo_quantile(
         let (upper, cnt) = buckets[i]
         let cnt_d = cnt.to_double()
         if cum + cnt_d >= rank {
+          let lower = if i == 0 { upper / 2.0 } else { buckets[i - 1].0 }
           let frac = (rank - cum) / cnt_d
-          return upper / 2.0 * @math.pow(2.0, frac)
+          return lower * @math.pow(upper / lower, frac)
         }
         cum = cum + cnt_d
       }

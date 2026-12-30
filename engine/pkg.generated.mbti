@@ -14,13 +14,13 @@ pub fn compute_critical_path(@model.Trace) -> CriticalPathReport
 
 pub fn diff_traces(@model.Trace, @model.Trace) -> TraceDiffReport
 
-pub fn eval(@model.TraceStore, @ast.Query) -> EvalOutput raise EvalError
+pub fn eval(@model.TraceStore, @ast.Query, limits? : EvalLimits) -> EvalOutput raise EvalError
 
-pub fn eval_prepared(@model.TraceStore, PreparedQuery) -> EvalOutput raise EvalError
+pub fn eval_prepared(@model.TraceStore, PreparedQuery, limits? : EvalLimits) -> EvalOutput raise EvalError
 
-pub fn eval_range_metrics(@model.TraceStore, @ast.Query, step_ns~ : Int64, start_ns? : Int64?, end_ns? : Int64?, empty_policy? : EmptyBucketPolicy) -> RangeMetricsResult raise EvalError
+pub fn eval_range_metrics(@model.TraceStore, @ast.Query, step_ns~ : Int64, start_ns? : Int64?, end_ns? : Int64?, empty_policy? : EmptyBucketPolicy, limits? : EvalLimits) -> RangeMetricsResult raise EvalError
 
-pub fn eval_range_prepared(@model.TraceStore, PreparedQuery, step_ns~ : Int64, start_ns? : Int64?, end_ns? : Int64?, empty_policy? : EmptyBucketPolicy) -> RangeMetricsResult raise EvalError
+pub fn eval_range_prepared(@model.TraceStore, PreparedQuery, step_ns~ : Int64, start_ns? : Int64?, end_ns? : Int64?, empty_policy? : EmptyBucketPolicy, limits? : EvalLimits) -> RangeMetricsResult raise EvalError
 
 pub fn log2_bucketize(Double) -> Double?
 
@@ -89,6 +89,15 @@ pub(all) enum EmptyBucketPolicy {
 }
 pub fn EmptyBucketPolicy::from_str(String) -> Self?
 pub fn EmptyBucketPolicy::to_string(Self) -> String
+
+#derive(Eq, @debug.Debug)
+pub(all) struct EvalLimits {
+  max_traces : Int32
+  max_spans_per_trace : Int32
+  max_metric_series : Int32
+  max_range_buckets : Int32
+}
+pub fn EvalLimits::default() -> Self
 
 #derive(Eq, @debug.Debug)
 pub(all) enum EvalOutput {

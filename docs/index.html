@@ -5,8 +5,8 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="light dark">
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%230969da'/%3E%3Ctext x='16' y='22' text-anchor='middle' font-family='monospace' font-size='15' font-weight='700' fill='%23ffffff'%3EMT%3C/text%3E%3C/svg%3E">
-  <meta name="description" content="MoonTraceQL interactive browser playground powered by a pure MoonBit OpenTelemetry TraceQL v2 query engine, static linter, critical-path waterfall, trace diff, and linear-time NFA regex engine.">
-  <title>MoonTraceQL Playground | Pure-MoonBit OpenTelemetry TraceQL v2 Engine</title>
+  <meta name="description" content="MoonTraceQL interactive browser playground powered by a pure MoonBit Grafana Tempo v2.9.5 TraceQL query engine for OpenTelemetry, Jaeger, and Zipkin traces, with static linter, critical-path waterfall, trace diff, and bounded Thompson NFA regex engine.">
+  <title>MoonTraceQL Playground | Pure-MoonBit Grafana Tempo v2.9.5 TraceQL Engine</title>
   <link rel="stylesheet" href="./styles.css">
 </head>
 <body>
@@ -18,7 +18,7 @@
         <div class="brand-mark" aria-hidden="true">MT</div>
         <div>
           <p class="brand-title">MoonTraceQL</p>
-          <p class="brand-sub" data-i18n="subtitle">Pure-MoonBit OpenTelemetry TraceQL v2 Engine (Client-Side JS Build)</p>
+          <p class="brand-sub" data-i18n="subtitle">Pure-MoonBit Grafana Tempo v2.9.5 TraceQL Engine (Client-Side JS Build)</p>
         </div>
       </div>
 
@@ -34,9 +34,9 @@
   <main class="container">
     <div class="hero-strip">
       <div>
-        <h1 id="main-content" tabindex="-1" data-i18n="heroTitle">Interactive TraceQL v2 Playground</h1>
+        <h1 id="main-content" tabindex="-1" data-i18n="heroTitle">Interactive TraceQL Playground</h1>
         <p class="hero-desc" data-i18n="heroDesc">
-          Run OpenTelemetry TraceQL v2 queries, static performance linting, critical-path waterfall analysis, latency diffing, and Thompson NFA ReDoS verification directly in your browser. Zero backend, zero external dependencies.
+          Run Grafana Tempo v2.9.5 compatible TraceQL queries over OpenTelemetry, Jaeger, and Zipkin traces, with static performance linting, critical-path waterfall analysis, latency diffing, and Thompson NFA ReDoS verification directly in your browser. Zero backend, zero external dependencies.
         </p>
       </div>
       <div class="kpi-grid" aria-label="Loaded dataset summary">
@@ -66,7 +66,7 @@
     <section class="query-workbench" aria-labelledby="query-section-heading">
       <div class="section-head">
         <div class="toolbar-actions">
-          <h2 id="query-section-heading" data-i18n="queryHeading">TraceQL v2 Query &amp; Presets</h2>
+          <h2 id="query-section-heading" data-i18n="queryHeading">TraceQL Query &amp; Presets</h2>
           <span class="badge badge-warn" id="stale-badge" hidden data-i18n="staleBadge">Edited · press Run</span>
         </div>
         <div class="toolbar-actions">

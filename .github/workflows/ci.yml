@@ -7,15 +7,26 @@ on:
   pull_request:
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
   check:
-    name: MoonBit Check & Multi-Target Test (ubuntu-latest)
-    runs-on: ubuntu-latest
+    name: MoonBit Check & Multi-Target Test (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-15, windows-latest]
     steps:
+      - name: Configure git line endings
+        shell: bash
+        run: git config --global core.autocrlf false
+
       - uses: actions/checkout@v4
 
       - name: Install MoonBit toolchain
@@ -27,19 +38,26 @@ jobs:
           node-version: "22"
 
       - name: Show MoonBit version
+        shell: bash
         run: moon version --all
 
-      - name: Type-check across all targets with warnings denied
+      - name: Type-check across all 4 targets with warnings denied
+        shell: bash
         run: |
           moon check --deny-warn --target wasm-gc
           moon check --deny-warn --target wasm
           moon check --deny-warn --target js
           moon check --deny-warn --target native
 
-      - name: Verify formatting
-        run: moon fmt --check
+      - name: Verify formatting and committed .mbti public interfaces
+        shell: bash
+        run: |
+          moon fmt --check
+          moon info
+          git -c core.autocrlf=false diff --ignore-cr-at-eol --exit-code -- '**/*.mbti'
 
       - name: Run full test suite across wasm-gc, wasm, js, and native
+        shell: bash
         run: |
           moon test --deny-warn --target wasm-gc
           moon test --deny-warn --target wasm
@@ -47,6 +65,7 @@ jobs:
           moon test --deny-warn --target native
 
       - name: Verify runnable CLIs (WasmGC demo, JS file/JSON CLI, Native async/fs CLI)
+        shell: bash
         run: |
           moon run cmd/main -- demo
           moon run cmd/main -- diff tr-checkout-200 tr-checkout-502
@@ -62,7 +81,8 @@ jobs:
           moon run --target native cmd/cli -- diff --file examples/collector_export.ndjson tr-agent-fast tr-agent-n-plus-one
           moon package --list
 
-      - name: Build MoonBit JS browser engine and run ESM conformance suite
+      - name: Build MoonBit JS browser engine and run 21-check ESM conformance suite
+        shell: bash
         run: |
           moon build --deny-warn --target js --release --strip web
           cp _build/js/release/build/web/web.js _build/js/release/build/web/web.mjs

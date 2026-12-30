@@ -698,6 +698,10 @@ fn Parser::parse_escape(self : Parser, start : Int32) -> Node raise RegexError {
         Concat(parts)
       }
     }
+    Some(c) if (c >= '1' && c <= '9') ||
+      (c >= 'a' && c <= 'z') ||
+      (c >= 'A' && c <= 'Z') =>
+      raise InvalidPattern("Invalid escape sequence `\\\{c}`", start)
     Some(c) => Matcher(Single(c, self.case_insensitive))
   }
 }

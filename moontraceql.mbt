@@ -95,8 +95,9 @@ pub fn compile_query(
 pub fn execute_compiled(
   store : @model.TraceStore,
   compiled : CompiledQuery,
+  limits~ : @engine.EvalLimits = @engine.EvalLimits::default(),
 ) -> @engine.EvalOutput raise QueryError {
-  @engine.eval_prepared(store, compiled.prepared) catch {
+  @engine.eval_prepared(store, compiled.prepared, limits~) catch {
     e => raise EvalFailure(e)
   }
 }
@@ -110,6 +111,7 @@ pub fn execute_range_compiled(
   start_ns~ : Int64? = None,
   end_ns~ : Int64? = None,
   empty_policy~ : @engine.EmptyBucketPolicy = Auto,
+  limits~ : @engine.EvalLimits = @engine.EvalLimits::default(),
 ) -> @engine.RangeMetricsResult raise QueryError {
   @engine.eval_range_prepared(
     store,
@@ -118,6 +120,7 @@ pub fn execute_range_compiled(
     start_ns~,
     end_ns~,
     empty_policy~,
+    limits~,
   ) catch {
     e => raise EvalFailure(e)
   }
@@ -186,9 +189,10 @@ pub fn execute(
   store : @model.TraceStore,
   query_source : String,
   strict_tempo~ : Bool = false,
+  limits~ : @engine.EvalLimits = @engine.EvalLimits::default(),
 ) -> @engine.EvalOutput raise QueryError {
   let compiled = compile_query(query_source, strict_tempo~)
-  execute_compiled(store, compiled)
+  execute_compiled(store, compiled, limits~)
 }
 
 ///|
@@ -234,6 +238,7 @@ pub fn execute_range(
   end_ns~ : Int64? = None,
   empty_policy~ : @engine.EmptyBucketPolicy = Auto,
   strict_tempo~ : Bool = false,
+  limits~ : @engine.EvalLimits = @engine.EvalLimits::default(),
 ) -> @engine.RangeMetricsResult raise QueryError {
   let compiled = compile_query(query_source, strict_tempo~)
   execute_range_compiled(
@@ -243,6 +248,7 @@ pub fn execute_range(
     start_ns~,
     end_ns~,
     empty_policy~,
+    limits~,
   )
 }
 

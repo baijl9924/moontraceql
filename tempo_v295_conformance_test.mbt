@@ -342,6 +342,47 @@ test "Tempo v2.9.5: metrics duration in seconds and exact Log2 histogram/quantil
     }
     _ => fail("Expected MetricResults")
   }
+  // Non-adjacent power-of-2 buckets [100ms (2^27), 340ms (2^29), 500ms (2^29)] skip empty 2^28:
+  // Tempo v2.9.5 interpolates from prev non-empty bucket 2^27 to 2^29: 2^27 * (2^29 / 2^27)^0.5 = 2^28 = 0.268435456s
+  let gap_store = @model.TraceStore::new()
+  let t0 = 1_700_000_000_000_000_000L
+  gap_store.add_spans([
+    @model.Span::new(
+      trace_id="tr-gap",
+      span_id="g1",
+      name="op1",
+      start_time_unix_nano=t0,
+      end_time_unix_nano=t0 + 100_000_000L,
+    ),
+    @model.Span::new(
+      trace_id="tr-gap",
+      span_id="g2",
+      parent_span_id="g1",
+      name="op2",
+      start_time_unix_nano=t0,
+      end_time_unix_nano=t0 + 340_000_000L,
+    ),
+    @model.Span::new(
+      trace_id="tr-gap",
+      span_id="g3",
+      parent_span_id="g1",
+      name="op3",
+      start_time_unix_nano=t0,
+      end_time_unix_nano=t0 + 500_000_000L,
+    ),
+  ])
+  match
+    @moontraceql.execute(
+      gap_store,
+      "{} | quantile_over_time(duration, 0.5)",
+      strict_tempo=true,
+    ) {
+    MetricResults(m) => {
+      let got = m.series[0].value.unwrap()
+      assert_true((got - 0.268435456).abs() < 0.000000001)
+    }
+    _ => fail("Expected MetricResults")
+  }
 }
 
 ///|

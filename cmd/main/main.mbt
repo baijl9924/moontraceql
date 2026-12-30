@@ -1,7 +1,7 @@
 ///|
 fn print_usage() -> Unit {
   println(
-    "MoonTraceQL: Pure-MoonBit OpenTelemetry TraceQL v2 Query Engine & CLI",
+    "MoonTraceQL: Pure-MoonBit Grafana Tempo v2.9.5 TraceQL Query Engine & CLI",
   )
   println("")
   println("Usage:")
@@ -157,7 +157,7 @@ fn run_demo() -> Unit {
     "==========================================================================",
   )
   println(
-    " MoonTraceQL v0.3.0: Pure-MoonBit OpenTelemetry TraceQL v2 Engine Demo",
+    " MoonTraceQL v0.3.1: Pure-MoonBit TraceQL Query Engine Demo (Tempo v2.9.5)",
   )
   println(
     "==========================================================================",
