@@ -19,10 +19,11 @@ const I18N = {
     copyFailed: "Copy failed",
     btnFormat: "Format",
     btnRun: "Run Query",
+    strictTempo: "Strict Tempo v2.9.5",
     btnOpenWaterfall: "Open Waterfall",
     queryLabel: "TraceQL Expression",
     queryHint:
-      "Press Ctrl/Cmd + Enter to execute. Tempo 2.9.x TraceQL v2 support: 20 Tempo 2.9 intrinsics + 2 extensions (parent, childCount), 6 attribute scopes, arrayValue matching, 15 structural operators, spanset &&/||/by/coalesce pipelines, compare/topk/bottomk metrics, and with(...) hints.",
+      "Press Ctrl/Cmd + Enter to execute. Full Grafana Tempo v2.9.5 TraceQL compatibility: 20 intrinsics, 6 attribute scopes, unquoted slash/operator keys, (?s) regex, 15 structural operators, spanset &&/||/by/coalesce pipelines, Log2 metrics in seconds, compare/topk/bottomk, and with(...) hints. Toggle Strict Tempo v2.9.5 to reject optional extensions (parent, childCount, scalar pipelines) with E007.",
     tabResults: "Results & Linter",
     tabWaterfall: "Waterfall & Critical Path",
     tabDiff: "Trace Latency Diff",
@@ -113,10 +114,11 @@ const I18N = {
     copyFailed: "复制失败",
     btnFormat: "规范格式化",
     btnRun: "运行查询",
+    strictTempo: "严格 Tempo v2.9.5",
     btnOpenWaterfall: "定位到瀑布图",
     queryLabel: "TraceQL 查询表达式",
     queryHint:
-      "按 Ctrl/Cmd + Enter 执行。支持 Tempo 2.9.x TraceQL v2：20 个 Tempo 2.9 内置字段 + 2 项扩展（parent、childCount）、6 种属性作用域、arrayValue 数组匹配、15 种结构算子、spanset &&/||/by/coalesce 管道、compare/topk/bottomk 指标与 with(...) 查询提示。",
+      "按 Ctrl/Cmd + Enter 执行。完整兼容 Grafana Tempo v2.9.5 TraceQL：20 个内置字段、6 种属性作用域、无引号斜杠/运算字符属性名、(?s) 正则、15 种结构算子、spanset &&/||/by/coalesce 管道、秒单位 Log2 直方图与分位指标、compare/topk/bottomk 与 with(...) 提示。勾选“严格 Tempo v2.9.5”可用 E007 拦截扩展语法。",
     tabResults: "查询结果与静态检查",
     tabWaterfall: "瀑布图与关键路径",
     tabDiff: "双链路延迟 Diff",
@@ -166,7 +168,7 @@ const I18N = {
     emptyQueryErr: "查询表达式不能为空。",
     lintPassed: "静态检查通过：0 错误、0 警告。",
     lintBlockedBadge: "因静态错误中止执行",
-    lintBlockedBody: "存在静态错误（E001-E006），请修复后重新运行。",
+    lintBlockedBody: "存在静态错误（E001-E007），请修复后重新运行。",
     noMatches: "没有匹配到符合条件的链路。",
     diagUnit: (n) => `${n} 条诊断`,
     matchedMeta: (count, evalMs, totalMs) =>
@@ -246,6 +248,12 @@ const PRESETS = [
     defaultStep: "2s",
   },
   {
+    id: "metrics-hist",
+    labelEn: "Tempo Log2 Histogram",
+    labelZh: "Tempo Log2 耗时直方图",
+    query: "{} | histogram_over_time(duration) by (resource.service.name)",
+  },
+  {
     id: "linter-demo",
     labelEn: "Linter Anti-Patterns",
     labelZh: "Linter 静态查错演示",
@@ -268,6 +276,7 @@ const state = {
   otlpText: "",
   datasetKind: "otlp",
   strictOtlp: false,
+  strictTempo: false,
   metricStep: "",
   emptyPolicy: "auto",
   activePreset: "agent-guardrail",
@@ -825,8 +834,8 @@ function renderQueryOutput(analysis) {
         el("div", { className: "subpanel" }, [
           makeResponsiveTable(
             `caption-hist-${i}`,
-            `Cumulative Histogram Buckets (${s.formatted_value})`,
-            ["Upper Bound (le)", "Cumulative Count"],
+            `Tempo v2.9.5 Log2 Histogram Buckets (${s.formatted_value})`,
+            ["Power-of-2 Bucket Bound (s / value)", "Bucket Count"],
             bRows,
           ),
         ]),
@@ -914,7 +923,11 @@ function renderQueryOutput(analysis) {
       svg.appendChild(lbl);
     }
 
-    const maxTickText = result.is_duration ? `${(maxVal / 1e6).toFixed(0)}ms` : maxVal.toFixed(1);
+    const maxTickText = result.is_duration
+      ? maxVal >= 1
+        ? `${maxVal.toFixed(2)}s`
+        : `${(maxVal * 1000).toFixed(0)}ms`
+      : maxVal.toFixed(1);
     const yTopLbl = document.createElementNS(svgNS, "text");
     yTopLbl.setAttribute("x", String(padL - 8));
     yTopLbl.setAttribute("y", String(padT + 6));
@@ -1585,14 +1598,20 @@ function runCurrentQuery() {
   const useRange = isMetrics && Boolean(state.metricStep);
   const analysis = JSON.parse(
     useRange
-      ? engine.analyze_range_query_json(
+      ? engine.analyze_range_query_options_json(
           state.otlpText,
           query,
           state.metricStep,
           state.emptyPolicy,
           state.strictOtlp,
+          state.strictTempo,
         )
-      : engine.analyze_query_with_mode_json(state.otlpText, query, state.strictOtlp),
+      : engine.analyze_query_options_json(
+          state.otlpText,
+          query,
+          state.strictOtlp,
+          state.strictTempo,
+        ),
   );
   if (!analysis.ok) {
     errBanner.textContent = analysis.error;
@@ -1863,6 +1882,10 @@ function init() {
   });
 
   document.getElementById("btn-run").addEventListener("click", runCurrentQuery);
+  document.getElementById("strict-tempo-toggle").addEventListener("change", (ev) => {
+    state.strictTempo = ev.target.checked;
+    runCurrentQuery();
+  });
   document.getElementById("metric-step-select").addEventListener("change", (ev) => {
     state.metricStep = ev.target.value;
     syncRangeControlsUI();

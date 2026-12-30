@@ -357,10 +357,15 @@ test "conformance: numeric histogram_over_time on non-duration attribute" {
     ) {
     MetricResults(m) => {
       assert_eq(m.series.length(), 1)
-      assert_eq(m.series[0].sample_count, 5)
-      assert_eq(m.series[0].formatted_value, "5 samples")
-      assert_eq(m.series[0].buckets[0].le_label, "10")
-      assert_eq(m.series[0].buckets[0].count, 5)
+      assert_eq(m.series[0].sample_count, 2)
+      assert_eq(m.series[0].matched_span_count, 5)
+      assert_eq(m.series[0].formatted_value, "2 samples")
+      // Tempo v2.9.5 Log2 bucketizer: values [0, 1, 0, 3, 2] -> >=2 values [2, 3] bucket into 2 and 4
+      assert_eq(m.series[0].buckets.length(), 2)
+      assert_eq(m.series[0].buckets[0].le_label, "2")
+      assert_eq(m.series[0].buckets[0].count, 1)
+      assert_eq(m.series[0].buckets[1].le_label, "4")
+      assert_eq(m.series[0].buckets[1].count, 1)
     }
     _ => fail("Expected MetricResults")
   }
@@ -375,11 +380,11 @@ test "conformance: quantile_over_time at p0, p50, p100 across multi-label group"
     ) {
     MetricResults(m) => {
       assert_eq(m.series.length(), 2) // error & ok
-      // Min duration among Ok spans is redis 50ms
+      // Tempo v2.9.5 Log2 buckets for Ok spans [50ms, 100ms]: 2^26 ns (67.11ms) and 2^27 ns (134.22ms)
       let mut found_ok = false
       for i = 0; i < m.series.length(); i = i + 1 {
         if m.series[i].labels[0].1 == "ok" {
-          assert_eq(m.series[i].formatted_value, "50ms")
+          assert_eq(m.series[i].formatted_value, "67.11ms")
           found_ok = true
         }
       }
@@ -391,7 +396,7 @@ test "conformance: quantile_over_time at p0, p50, p100 across multi-label group"
     @moontraceql.execute(
       store, "{ status = ok } | quantile_over_time(duration, 1.0)",
     ) {
-    MetricResults(m) => assert_eq(m.series[0].formatted_value, "100ms")
+    MetricResults(m) => assert_eq(m.series[0].formatted_value, "134.22ms")
     _ => fail("Expected MetricResults")
   }
 }

@@ -8,13 +8,21 @@ import {
 }
 
 // Values
+pub fn compile(@ast.Query) -> PreparedQuery raise EvalError
+
 pub fn compute_critical_path(@model.Trace) -> CriticalPathReport
 
 pub fn diff_traces(@model.Trace, @model.Trace) -> TraceDiffReport
 
 pub fn eval(@model.TraceStore, @ast.Query) -> EvalOutput raise EvalError
 
+pub fn eval_prepared(@model.TraceStore, PreparedQuery) -> EvalOutput raise EvalError
+
 pub fn eval_range_metrics(@model.TraceStore, @ast.Query, step_ns~ : Int64, start_ns? : Int64?, end_ns? : Int64?, empty_policy? : EmptyBucketPolicy) -> RangeMetricsResult raise EvalError
+
+pub fn eval_range_prepared(@model.TraceStore, PreparedQuery, step_ns~ : Int64, start_ns? : Int64?, end_ns? : Int64?, empty_policy? : EmptyBucketPolicy) -> RangeMetricsResult raise EvalError
+
+pub fn log2_bucketize(Double) -> Double?
 
 pub fn lookup_linked_traces(@model.TraceStore, String) -> Array[String]
 
@@ -148,6 +156,12 @@ pub(all) struct OperationDelta {
   candidate_errors : Int32
   status_tag : String
 }
+
+pub struct PreparedQuery {
+  query : @ast.Query
+  // private fields
+}
+pub fn PreparedQuery::cached_regex_count(Self) -> Int32
 
 #derive(Eq, @debug.Debug)
 pub(all) struct RangeBucketPoint {

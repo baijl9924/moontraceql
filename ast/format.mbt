@@ -39,23 +39,46 @@ fn format_scope_prefix(scope : AttrScope) -> String {
 }
 
 ///|
-fn is_bare_attr_segment(seg : String) -> Bool {
-  let chars = seg.to_array()
+fn is_bare_attr_char(c : Char) -> Bool {
+  (c >= 'a' && c <= 'z') ||
+  (c >= 'A' && c <= 'Z') ||
+  (c >= '0' && c <= '9') ||
+  c == '_' ||
+  c == ':' ||
+  c == '/' ||
+  c == '-' ||
+  c == '+' ||
+  c == '*' ||
+  c == '%'
+}
+
+///|
+fn is_bare_attr_key(key : String, allow_leading_digit : Bool) -> Bool {
+  let chars = key.to_array()
   if chars.length() == 0 {
     return false
   }
   let c0 = chars[0]
-  if !((c0 >= 'a' && c0 <= 'z') || (c0 >= 'A' && c0 <= 'Z') || c0 == '_') {
+  if !allow_leading_digit && c0 >= '0' && c0 <= '9' {
     return false
   }
-  for i = 1; i < chars.length(); i = i + 1 {
+  if c0 == '.' || chars[chars.length() - 1] == '.' {
+    return false
+  }
+  for i = 0; i < chars.length(); i = i + 1 {
     let c = chars[i]
-    let ok = (c >= 'a' && c <= 'z') ||
-      (c >= 'A' && c <= 'Z') ||
-      (c >= '0' && c <= '9') ||
-      c == '_' ||
-      c == ':'
-    if !ok {
+    if c == '.' {
+      if i + 1 < chars.length() && chars[i + 1] == '.' {
+        return false
+      }
+      continue
+    }
+    if c == '/' &&
+      i + 1 < chars.length() &&
+      (chars[i + 1] == '/' || chars[i + 1] == '*') {
+      return false
+    }
+    if !is_bare_attr_char(c) {
       return false
     }
   }
@@ -63,7 +86,10 @@ fn is_bare_attr_segment(seg : String) -> Bool {
 }
 
 ///|
-fn format_attr_key(key : String) -> String {
+fn format_attr_key(key : String, allow_leading_digit : Bool) -> String {
+  if is_bare_attr_key(key, allow_leading_digit) {
+    return key
+  }
   let parts = key.split(".").collect()
   let buf = StringBuilder()
   for i = 0; i < parts.length(); i = i + 1 {
@@ -71,7 +97,7 @@ fn format_attr_key(key : String) -> String {
       buf.write_char('.')
     }
     let seg = parts[i].to_owned()
-    if is_bare_attr_segment(seg) {
+    if is_bare_attr_key(seg, allow_leading_digit || i > 0) {
       buf.write_string(seg)
     } else {
       buf.write_string(escape_string_lit(seg))
@@ -86,12 +112,12 @@ pub fn format_attr_ref(attr : AttributeRef) -> String {
   match attr {
     IntrinsicRef(i) => format_intrinsic(i)
     ScopedAttr(scope, key) =>
-      "\{format_scope_prefix(scope)}\{format_attr_key(key)}"
+      "\{format_scope_prefix(scope)}\{format_attr_key(key, scope != Unscoped)}"
     ParentIntrinsic(i) => "parent.\{format_intrinsic(i)}"
     ParentScopedAttr(scope, key) =>
       match scope {
-        Unscoped => "parent..\{format_attr_key(key)}"
-        _ => "parent.\{format_scope_prefix(scope)}\{format_attr_key(key)}"
+        Unscoped => "parent..\{format_attr_key(key, false)}"
+        _ => "parent.\{format_scope_prefix(scope)}\{format_attr_key(key, true)}"
       }
   }
 }
@@ -214,7 +240,7 @@ fn field_op_prec(op : BinaryOp) -> Int32 {
     Eq | NotEq | RegexEq | NotRegexEq | Lt | LtEq | Gt | GtEq => 2
     Add | Sub => 3
     Mul | Div | Mod => 4
-    Pow => 5
+    Pow => 6
   }
 }
 
@@ -225,20 +251,31 @@ fn format_field_prec(expr : FieldExpr, parent_prec : Int32) -> String {
     Literal(v) => format_literal(v)
     Attr(a) => format_attr_ref(a)
     Unary(Not, inner) => {
-      let body = format_field_prec(inner, 7)
-      "!\{body}"
+      let body = format_field_prec(inner, 5)
+      let combined = "!\{body}"
+      if 5 < parent_prec {
+        "(\{combined})"
+      } else {
+        combined
+      }
     }
-    Unary(Neg, inner) =>
-      match inner {
+    Unary(Neg, inner) => {
+      let combined = match inner {
         Unary(Neg, _) => "-(\{format_field_prec(inner, 0)})"
         Literal(Int(i)) if i < 0L => "-(\{i})"
         Literal(Float(f)) if f < 0.0 => "-(\{f})"
         Literal(Duration(ns)) if ns < 0L => "-(\{format_duration_exact(ns)})"
         _ => {
-          let body = format_field_prec(inner, 7)
+          let body = format_field_prec(inner, 5)
           "-\{body}"
         }
       }
+      if 5 < parent_prec {
+        "(\{combined})"
+      } else {
+        combined
+      }
+    }
     Binary(op, lhs, rhs) => {
       let prec = field_op_prec(op)
       let left_prec = match op {
@@ -246,7 +283,7 @@ fn format_field_prec(expr : FieldExpr, parent_prec : Int32) -> String {
         _ => prec
       }
       let right_prec = match op {
-        Pow => prec
+        Pow => 5
         _ => prec + 1
       }
       let left_s = format_field_prec(lhs, left_prec)

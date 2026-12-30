@@ -97,6 +97,24 @@ test "bench: critical-path bottleneck analysis on 102-span trace" (
 }
 
 ///|
+test "bench: compiled query reuse (pre-compiled regex + plan) on 1,020 spans" (
+  it : @bench.T,
+) {
+  let store = build_synthetic_scale_store(10, 10, 9)
+  let compiled = @moontraceql.compile_query(
+    "{ resource.service.name =~ \"api-.*\" } >> { resource.service.name =~ \"postgres-.*\" && status = error }",
+  ) catch {
+    _ => panic()
+  }
+  it.bench(fn() {
+    let out = @moontraceql.execute_compiled(store, compiled) catch {
+      _ => panic()
+    }
+    it.keep(out)
+  })
+}
+
+///|
 test "bench: Thompson NFA ReDoS torture (a?){25}a{25} on a^25" (it : @bench.T) {
   let buf = StringBuilder()
   for _i = 0; _i < 25; _i = _i + 1 {

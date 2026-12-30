@@ -28,15 +28,52 @@ pub impl Show for ParseError with fn output(self, logger) {
 }
 
 ///|
+const MAX_PARSE_DEPTH : Int32 = 128
+
+///|
 priv struct Parser {
   source : String
+  source_chars : Array[Char]
   tokens : Array[@lexer.Token]
   mut pos : Int32
+  mut depth : Int32
 }
 
 ///|
 fn Parser::new(source : String, tokens : Array[@lexer.Token]) -> Parser {
-  { source, tokens, pos: 0, }
+  { source, source_chars: source.to_array(), tokens, pos: 0, depth: 0, }
+}
+
+///|
+fn Parser::slice_span(self : Parser, span : @lexer.SourceSpan) -> String {
+  let buf = StringBuilder()
+  let mut i = span.start
+  while i < span.end && i < self.source_chars.length() {
+    buf.write_char(self.source_chars[i])
+    i = i + 1
+  }
+  buf.to_string()
+}
+
+///|
+fn Parser::enter_depth(
+  self : Parser,
+  span : @lexer.SourceSpan,
+) -> Unit raise ParseError {
+  if self.depth >= MAX_PARSE_DEPTH {
+    raise self.error_at(
+      span,
+      "Expression nesting exceeds maximum depth (\{MAX_PARSE_DEPTH})",
+    )
+  }
+  self.depth = self.depth + 1
+}
+
+///|
+fn Parser::leave_depth(self : Parser) -> Unit {
+  if self.depth > 0 {
+    self.depth = self.depth - 1
+  }
 }
 
 ///|
@@ -132,61 +169,71 @@ fn resolve_scope(name : String) -> @ast.AttrScope? {
 }
 
 ///|
-/// Parses a dotted attribute key segment sequence such as `http.response.status_code`,
-/// `span."custom-header"`, or contiguous hyphenated keys like `span.x-request-id`.
-fn Parser::parse_attr_path_segments(self : Parser) -> String raise ParseError {
-  let buf = StringBuilder()
-  let first = self.peek()
-  let mut last_end = first.span.end
-  match first.kind {
-    Ident(seg) => {
-      ignore(self.advance())
-      buf.write_string(seg)
-    }
-    StringLit(seg) => {
-      ignore(self.advance())
-      buf.write_string(seg)
-    }
-    _ =>
-      raise self.error_at(first.span, "Expected attribute identifier after `.`")
+fn is_attr_path_token(kind : @lexer.TokenKind) -> Bool {
+  match kind {
+    Ident(_)
+    | IntLit(_)
+    | FloatLit(_)
+    | DurationLit(_)
+    | BoolLit(_)
+    | NilLit
+    | Dot
+    | Plus
+    | Minus
+    | Slash
+    | Star
+    | Percent => true
+    _ => false
   }
+}
+
+///|
+fn Parser::is_leading_dot_float(
+  self : Parser,
+  tok : @lexer.Token,
+  prev_end : Int32,
+) -> Bool {
+  match tok.kind {
+    FloatLit(_) =>
+      tok.span.start == prev_end && self.slice_span(tok.span).has_prefix(".")
+    _ => false
+  }
+}
+
+///|
+fn Parser::parse_attr_path_tail(
+  self : Parser,
+  buf : StringBuilder,
+  init_end : Int32,
+) -> String raise ParseError {
+  let mut last_end = init_end
   while true {
     let cur = self.peek()
     if cur.kind == Dot {
       ignore(self.advance())
       let next = self.peek()
       match next.kind {
-        Ident(seg) => {
-          ignore(self.advance())
-          buf.write_char('.')
-          buf.write_string(seg)
-          last_end = next.span.end
-        }
         StringLit(seg) => {
           ignore(self.advance())
           buf.write_char('.')
           buf.write_string(seg)
           last_end = next.span.end
         }
+        _ if is_attr_path_token(next.kind) &&
+          next.kind != Dot &&
+          next.span.start == cur.span.end => {
+          ignore(self.advance())
+          buf.write_char('.')
+          buf.write_string(self.slice_span(next.span))
+          last_end = next.span.end
+        }
         _ =>
           raise self.error_at(next.span, "Expected attribute segment after `.`")
       }
-    } else if cur.kind == Minus && cur.span.start == last_end {
-      let after = self.peek_at(1)
-      if after.span.start == cur.span.end {
-        match after.kind {
-          Ident(seg) => {
-            ignore(self.advance())
-            ignore(self.advance())
-            buf.write_char('-')
-            buf.write_string(seg)
-            last_end = after.span.end
-          }
-          _ => break
-        }
-      } else {
-        break
-      }
+    } else if cur.span.start == last_end && is_attr_path_token(cur.kind) {
+      ignore(self.advance())
+      buf.write_string(self.slice_span(cur.span))
+      last_end = cur.span.end
     } else {
       break
     }
@@ -195,49 +242,122 @@ fn Parser::parse_attr_path_segments(self : Parser) -> String raise ParseError {
 }
 
 ///|
-/// Parses an attribute reference: `.attr`, `span.a.b`, `resource.service.name`,
+/// Parses an unquoted or quoted attribute path following `.`, `span.`, `resource.`,
+/// `event.`, `link.`, `instrumentation.`, or `parent.`.
+/// Matches Grafana Tempo v2.9.5 unquoted attribute identifier lexing: contiguous tokens
+/// including `/`, `-`, `+`, `*`, `%`, `:`, `.`, `_`, letters, and digits (such as
+/// `resource.app.kubernetes.io/name`, `.a+1`, `span.x-request-id`, `span.1abc`) are
+/// joined into one attribute key, while whitespace separates arithmetic operators
+/// (`.a + 1`). Quoted segments (`span."my key"`) are unescaped normally.
+fn Parser::parse_attr_path_segments(
+  self : Parser,
+  dot_end : Int32,
+  allow_leading_num : Bool,
+) -> String raise ParseError {
+  let buf = StringBuilder()
+  let first = self.peek()
+  let last_end = first.span.end
+  match first.kind {
+    StringLit(seg) => {
+      ignore(self.advance())
+      buf.write_string(seg)
+    }
+    Ident(seg) => {
+      ignore(self.advance())
+      buf.write_string(seg)
+    }
+    IntLit(_) | FloatLit(_) | DurationLit(_) if allow_leading_num &&
+      first.span.start == dot_end => {
+      ignore(self.advance())
+      buf.write_string(self.slice_span(first.span))
+    }
+    BoolLit(_) | NilLit | Plus | Minus | Slash | Star | Percent if first.span.start ==
+      dot_end => {
+      ignore(self.advance())
+      buf.write_string(self.slice_span(first.span))
+    }
+    _ =>
+      raise self.error_at(first.span, "Expected attribute identifier after `.`")
+  }
+  self.parse_attr_path_tail(buf, last_end)
+}
+
+///|
+fn Parser::parse_attr_path_from_dot_float(
+  self : Parser,
+) -> String raise ParseError {
+  let tok = self.advance()
+  let buf = StringBuilder()
+  // Strip the leading `.` consumed by the lexer's leading-dot float literal (e.g. `.1` -> `1`)
+  let stripped_span = @lexer.SourceSpan::new(
+    tok.span.start + 1,
+    tok.span.end,
+    tok.span.line,
+    tok.span.col + 1,
+  )
+  buf.write_string(self.slice_span(stripped_span))
+  self.parse_attr_path_tail(buf, tok.span.end)
+}
+
+///|
+/// Parses an attribute reference: `.attr`, `span.a.b`, `resource.app.kubernetes.io/name`,
 /// `parent.duration`, `parent.resource.service.name`, or an intrinsic like `duration`.
 fn Parser::parse_attr_ref(self : Parser) -> @ast.AttributeRef raise ParseError {
   let tok = self.peek()
   match tok.kind {
     Dot => {
-      ignore(self.advance())
-      let path = self.parse_attr_path_segments()
+      let dot_tok = self.advance()
+      let path = self.parse_attr_path_segments(dot_tok.span.end, false)
       ScopedAttr(Unscoped, path)
     }
     Ident(head) => {
       ignore(self.advance())
       if head == "parent" && self.peek().kind == Dot {
-        ignore(self.advance())
+        let dot1 = self.advance()
         let sub = self.peek()
         match sub.kind {
           Dot => {
-            ignore(self.advance())
-            let path = self.parse_attr_path_segments()
+            let dot2 = self.advance()
+            let path = self.parse_attr_path_segments(dot2.span.end, false)
             ParentScopedAttr(Unscoped, path)
           }
           Ident(next_head) =>
             match resolve_scope(next_head) {
               Some(scope) if self.peek_at(1).kind == Dot => {
                 ignore(self.advance())
+                let dot2 = self.advance()
+                let path = self.parse_attr_path_segments(dot2.span.end, true)
+                ParentScopedAttr(scope, path)
+              }
+              Some(scope) if self.is_leading_dot_float(
+                  self.peek_at(1),
+                  sub.span.end,
+                ) => {
                 ignore(self.advance())
-                let path = self.parse_attr_path_segments()
+                let path = self.parse_attr_path_from_dot_float()
                 ParentScopedAttr(scope, path)
               }
               _ =>
                 match resolve_intrinsic(next_head) {
-                  Some(intr) if self.peek_at(1).kind != Dot => {
+                  Some(intr) if !(self.peek_at(1).kind == Dot ||
+                    (
+                      self.peek_at(1).span.start == sub.span.end &&
+                      is_attr_path_token(self.peek_at(1).kind)
+                    )) => {
                     ignore(self.advance())
                     ParentIntrinsic(intr)
                   }
                   _ => {
-                    let path = self.parse_attr_path_segments()
+                    let path = self.parse_attr_path_segments(
+                      dot1.span.end,
+                      false,
+                    )
                     ParentScopedAttr(Unscoped, path)
                   }
                 }
             }
           StringLit(_) => {
-            let path = self.parse_attr_path_segments()
+            let path = self.parse_attr_path_segments(dot1.span.end, false)
             ParentScopedAttr(Unscoped, path)
           }
           _ =>
@@ -249,8 +369,12 @@ fn Parser::parse_attr_ref(self : Parser) -> @ast.AttributeRef raise ParseError {
       } else {
         match resolve_scope(head) {
           Some(scope) if self.peek().kind == Dot => {
-            ignore(self.advance())
-            let path = self.parse_attr_path_segments()
+            let dot_tok = self.advance()
+            let path = self.parse_attr_path_segments(dot_tok.span.end, true)
+            ScopedAttr(scope, path)
+          }
+          Some(scope) if self.is_leading_dot_float(self.peek(), tok.span.end) => {
+            let path = self.parse_attr_path_from_dot_float()
             ScopedAttr(scope, path)
           }
           _ =>
@@ -582,6 +706,7 @@ fn Parser::parse_spanset_primary(
     }
     LParen => {
       let open = self.advance()
+      self.enter_depth(open.span)
       // Parentheses may wrap a spanset expression OR a full spansetPipeline (wrappedSpansetPipeline).
       let first_stages : Array[@ast.PipelineStage] = []
       let mut leading_spanset : @ast.SpansetExpr? = None
@@ -594,7 +719,7 @@ fn Parser::parse_spanset_primary(
           first_stages.push(self.parse_scalar_filter_stage())
         _ => leading_spanset = Some(self.parse_spanset_logic())
       }
-      if self.peek().kind == Pipe {
+      let out : @ast.SpansetExpr = if self.peek().kind == Pipe {
         match leading_spanset {
           Some(sp) => first_stages.push(SpansetStage(sp, open.span))
           None => ()
@@ -629,6 +754,8 @@ fn Parser::parse_spanset_primary(
           }
         }
       }
+      self.leave_depth()
+      out
     }
     _ =>
       raise self.error_at(
@@ -678,28 +805,30 @@ fn token_to_cmp_op(kind : @lexer.TokenKind) -> @ast.BinaryOp? {
 
 ///|
 fn Parser::parse_field_cmp(self : Parser) -> @ast.FieldExpr raise ParseError {
-  if self.peek().kind == NilLit {
+  let mut left : @ast.FieldExpr = if self.peek().kind == NilLit {
     let nil_tok = self.advance()
     match self.peek().kind {
       Eq => {
         ignore(self.advance())
         if self.peek().kind == NilLit {
           ignore(self.advance())
-          return Binary(Eq, Literal(Nil), Literal(Nil))
+          Binary(Eq, Literal(Nil), Literal(Nil))
+        } else {
+          raise self.error_at(
+            nil_tok.span,
+            "`nil` cannot be compared with `=` (use `!= nil`, `nil = nil`, or `nil != nil`)",
+          )
         }
-        raise self.error_at(
-          nil_tok.span,
-          "`nil` cannot be compared with `=` (use `!= nil`, `nil = nil`, or `nil != nil`)",
-        )
       }
       NotEq => {
         ignore(self.advance())
         if self.peek().kind == NilLit {
           ignore(self.advance())
-          return Binary(NotEq, Literal(Nil), Literal(Nil))
+          Binary(NotEq, Literal(Nil), Literal(Nil))
+        } else {
+          let right = self.parse_field_add()
+          Binary(NotEq, Literal(Nil), right)
         }
-        let right = self.parse_field_add()
-        return Binary(NotEq, Literal(Nil), right)
       }
       _ =>
         raise self.error_at(
@@ -707,8 +836,9 @@ fn Parser::parse_field_cmp(self : Parser) -> @ast.FieldExpr raise ParseError {
           "Unexpected `nil` literal (use `!= nil` for existence checks)",
         )
     }
+  } else {
+    self.parse_field_add()
   }
-  let mut left = self.parse_field_add()
   while true {
     match token_to_cmp_op(self.peek().kind) {
       Some(NotEq) => {
@@ -759,20 +889,20 @@ fn Parser::parse_field_add(self : Parser) -> @ast.FieldExpr raise ParseError {
 
 ///|
 fn Parser::parse_field_mul(self : Parser) -> @ast.FieldExpr raise ParseError {
-  let mut left = self.parse_field_pow()
+  let mut left = self.parse_field_unary()
   while true {
     match self.peek().kind {
       Star => {
         ignore(self.advance())
-        left = Binary(Mul, left, self.parse_field_pow())
+        left = Binary(Mul, left, self.parse_field_unary())
       }
       Slash => {
         ignore(self.advance())
-        left = Binary(Div, left, self.parse_field_pow())
+        left = Binary(Div, left, self.parse_field_unary())
       }
       Percent => {
         ignore(self.advance())
-        left = Binary(Mod, left, self.parse_field_pow())
+        left = Binary(Mod, left, self.parse_field_unary())
       }
       _ => break
     }
@@ -781,29 +911,39 @@ fn Parser::parse_field_mul(self : Parser) -> @ast.FieldExpr raise ParseError {
 }
 
 ///|
-fn Parser::parse_field_pow(self : Parser) -> @ast.FieldExpr raise ParseError {
-  let base = self.parse_field_unary()
-  if self.peek().kind == Caret {
-    ignore(self.advance())
-    let exp = self.parse_field_pow()
-    Binary(Pow, base, exp)
-  } else {
-    base
+/// Exponentiation binds tighter than unary `-` (`-2 ^ 2` parses as `-(2 ^ 2) = -4`,
+/// matching Grafana Tempo v2.9.5), while the exponent allows unary signs (`2 ^ -1 = 0.5`).
+fn Parser::parse_field_unary(self : Parser) -> @ast.FieldExpr raise ParseError {
+  match self.peek().kind {
+    Bang => {
+      let tok = self.advance()
+      self.enter_depth(tok.span)
+      let res : @ast.FieldExpr = Unary(Not, self.parse_field_unary())
+      self.leave_depth()
+      res
+    }
+    Minus => {
+      let tok = self.advance()
+      self.enter_depth(tok.span)
+      let res : @ast.FieldExpr = Unary(Neg, self.parse_field_unary())
+      self.leave_depth()
+      res
+    }
+    _ => self.parse_field_pow()
   }
 }
 
 ///|
-fn Parser::parse_field_unary(self : Parser) -> @ast.FieldExpr raise ParseError {
-  match self.peek().kind {
-    Bang => {
-      ignore(self.advance())
-      Unary(Not, self.parse_field_unary())
-    }
-    Minus => {
-      ignore(self.advance())
-      Unary(Neg, self.parse_field_unary())
-    }
-    _ => self.parse_field_primary()
+fn Parser::parse_field_pow(self : Parser) -> @ast.FieldExpr raise ParseError {
+  let base = self.parse_field_primary()
+  if self.peek().kind == Caret {
+    let tok = self.advance()
+    self.enter_depth(tok.span)
+    let exp = self.parse_field_unary()
+    self.leave_depth()
+    Binary(Pow, base, exp)
+  } else {
+    base
   }
 }
 
@@ -834,9 +974,11 @@ fn Parser::parse_field_primary(
       Literal(Bool(b))
     }
     LParen => {
-      ignore(self.advance())
+      let open = self.advance()
+      self.enter_depth(open.span)
       let inner = self.parse_field_logic()
       ignore(self.expect(RParen, "`)` to close parenthesized expression"))
+      self.leave_depth()
       inner
     }
     Ident(word) =>
@@ -935,6 +1077,55 @@ fn Parser::parse_literal_value(
       Bool(b)
     }
     _ => raise self.error_at(tok.span, "Expected literal value")
+  }
+}
+
+///|
+fn Parser::parse_numeric_scalar_literal(
+  self : Parser,
+) -> @model.AttrValue raise ParseError {
+  let tok = self.peek()
+  match tok.kind {
+    Minus => {
+      ignore(self.advance())
+      let next = self.peek()
+      match next.kind {
+        IntLit(i) => {
+          ignore(self.advance())
+          Int(-i)
+        }
+        FloatLit(f) => {
+          ignore(self.advance())
+          Float(-f)
+        }
+        DurationLit(ns) => {
+          ignore(self.advance())
+          Duration(-ns)
+        }
+        _ =>
+          raise self.error_at(
+            next.span,
+            "Expected number or duration after `-`",
+          )
+      }
+    }
+    IntLit(i) => {
+      ignore(self.advance())
+      Int(i)
+    }
+    FloatLit(f) => {
+      ignore(self.advance())
+      Float(f)
+    }
+    DurationLit(ns) => {
+      ignore(self.advance())
+      Duration(ns)
+    }
+    _ =>
+      raise self.error_at(
+        tok.span,
+        "Expected numeric or duration literal in scalar filter",
+      )
   }
 }
 
@@ -1149,9 +1340,7 @@ fn Parser::parse_scalar_primary(
       AggregateExpr(func, expr_opt)
     }
     IntLit(_) | FloatLit(_) | DurationLit(_) | Minus if !allow_pipeline =>
-      ScalarLiteral(self.parse_literal_value())
-    StringLit(_) | BoolLit(_) if !allow_pipeline =>
-      ScalarLiteral(self.parse_literal_value())
+      ScalarLiteral(self.parse_numeric_scalar_literal())
     _ =>
       if allow_pipeline {
         raise self.error_at(
@@ -1159,7 +1348,10 @@ fn Parser::parse_scalar_primary(
           "Expected parenthesized scalar pipeline expression",
         )
       } else {
-        raise self.error_at(tok.span, "Expected aggregate or numeric scalar")
+        raise self.error_at(
+          tok.span,
+          "Expected aggregate or numeric/duration scalar",
+        )
       }
   }
 }
@@ -1184,7 +1376,7 @@ fn Parser::parse_scalar_pipeline_filter_stage(
   let cmp = self.parse_agg_cmp_op()
   let rhs = match self.peek().kind {
     LParen => self.parse_scalar_add(true)
-    _ => ScalarLiteral(self.parse_literal_value())
+    _ => ScalarLiteral(self.parse_numeric_scalar_literal())
   }
   ScalarFilter(cmp, lhs, rhs, start_span)
 }

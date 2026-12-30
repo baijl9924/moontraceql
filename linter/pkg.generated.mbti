@@ -10,7 +10,7 @@ import {
 // Values
 pub fn has_errors(Array[Diagnostic]) -> Bool
 
-pub fn lint(@ast.Query) -> Array[Diagnostic]
+pub fn lint(@ast.Query, strict_tempo? : Bool) -> Array[Diagnostic]
 
 // Errors
 

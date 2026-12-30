@@ -48,6 +48,116 @@ fn compute_store_window_secs(store : @model.TraceStore) -> Double {
 }
 
 ///|
+/// Tempo v2.9.5 power-of-2 bucketizer: rounds integer/nanosecond values >= 2 up to
+/// the smallest power of 2 >= v (`2^ceil(log2(v))`). Values < 2 return `None`.
+pub fn log2_bucketize(raw : Double) -> Double? {
+  if raw < 2.0 {
+    return None
+  }
+  let mut p = 2.0
+  while p < raw {
+    p = p * 2.0
+  }
+  Some(p)
+}
+
+///|
+fn format_bucket_bound(val : Double, is_duration : Bool) -> String {
+  if is_duration {
+    val.to_string()
+  } else {
+    let rounded = val.round()
+    if (val - rounded).abs() < 0.000000001 &&
+      rounded >= 0.0 &&
+      rounded <= 9007199254740991.0 {
+      rounded.to_int64().to_string()
+    } else {
+      val.to_string()
+    }
+  }
+}
+
+///|
+/// Computes Tempo v2.9.5 power-of-2 histogram buckets (`(upper_bound, count)` sorted ascending).
+/// For duration metrics, inputs are in seconds and bucketized at nanosecond resolution then
+/// converted back to seconds (`2^k / 1e9`, matching Tempo's `__bucket` series).
+fn compute_log2_buckets(
+  values : Array[Double],
+  is_duration : Bool,
+) -> Array[(Double, Int32)] {
+  let counts : Map[Double, Int32] = Map([])
+  let keys : Array[Double] = []
+  for i = 0; i < values.length(); i = i + 1 {
+    let raw = if is_duration {
+      (values[i] * 1_000_000_000.0).round()
+    } else {
+      values[i]
+    }
+    match log2_bucketize(raw) {
+      Some(b_raw) => {
+        let bound = if is_duration { b_raw / 1_000_000_000.0 } else { b_raw }
+        match counts.get(bound) {
+          Some(c) => counts[bound] = c + 1
+          None => {
+            counts[bound] = 1
+            keys.push(bound)
+          }
+        }
+      }
+      None => ()
+    }
+  }
+  keys.sort()
+  let out : Array[(Double, Int32)] = []
+  for i = 0; i < keys.length(); i = i + 1 {
+    let k = keys[i]
+    out.push((k, counts.get(k).unwrap_or(0)))
+  }
+  out
+}
+
+///|
+/// Tempo v2.9.5 Log2 exponential-bucket quantile estimator.
+/// Given power-of-2 buckets `(upper, count)`, interpolates within the target bucket
+/// `(upper/2, upper]` via `(upper / 2) * 2^((ceil(p * N) - cum) / count)`.
+/// Falls back to exact linear quantile when inputs have no values >= 2 (e.g. small floats
+/// or negative attributes).
+fn tempo_quantile(
+  sorted : Array[Double],
+  p : Double,
+  is_duration : Bool,
+  all_int_or_dur : Bool,
+) -> Double {
+  if sorted.length() == 0 {
+    return 0.0
+  }
+  let clamped = if p < 0.0 { 0.0 } else if p > 1.0 { 1.0 } else { p }
+  if all_int_or_dur {
+    let buckets = compute_log2_buckets(sorted, is_duration)
+    if buckets.length() > 0 {
+      let mut total = 0
+      for i = 0; i < buckets.length(); i = i + 1 {
+        total = total + buckets[i].1
+      }
+      let raw_rank = (clamped * total.to_double()).ceil()
+      let rank = if raw_rank < 1.0 { 1.0 } else { raw_rank }
+      let mut cum = 0.0
+      for i = 0; i < buckets.length(); i = i + 1 {
+        let (upper, cnt) = buckets[i]
+        let cnt_d = cnt.to_double()
+        if cum + cnt_d >= rank {
+          let frac = (rank - cum) / cnt_d
+          return upper / 2.0 * @math.pow(2.0, frac)
+        }
+        cum = cum + cnt_d
+      }
+      return buckets[buckets.length() - 1].0
+    }
+  }
+  linear_quantile(sorted, clamped)
+}
+
+///|
 fn linear_quantile(sorted : Array[Double], p : Double) -> Double {
   let n = sorted.length()
   if n == 0 {
@@ -69,42 +179,21 @@ fn linear_quantile(sorted : Array[Double], p : Double) -> Double {
 }
 
 ///|
+/// Builds Grafana Tempo v2.9.5 power-of-2 histogram buckets (in seconds for duration,
+/// power-of-2 bounds for numeric attributes).
 fn build_histogram(
   values : Array[Double],
   is_duration : Bool,
 ) -> Array[HistogramBucket] {
-  let bounds : Array[(Double, String)] = if is_duration {
-    [
-      (10_000_000.0, "10ms"),
-      (50_000_000.0, "50ms"),
-      (100_000_000.0, "100ms"),
-      (250_000_000.0, "250ms"),
-      (500_000_000.0, "500ms"),
-      (1_000_000_000.0, "1s"),
-      (5_000_000_000.0, "5s"),
-    ]
-  } else {
-    [
-      (10.0, "10"),
-      (50.0, "50"),
-      (100.0, "100"),
-      (500.0, "500"),
-      (1000.0, "1000"),
-      (5000.0, "5000"),
-    ]
-  }
+  let log2_b = compute_log2_buckets(values, is_duration)
   let buckets : Array[HistogramBucket] = []
-  for i = 0; i < bounds.length(); i = i + 1 {
-    let (limit, label) = bounds[i]
-    let mut c = 0
-    for j = 0; j < values.length(); j = j + 1 {
-      if values[j] <= limit {
-        c = c + 1
-      }
-    }
-    buckets.push({ le_label: label, count: c, })
+  for i = 0; i < log2_b.length(); i = i + 1 {
+    let (bound, cnt) = log2_b[i]
+    buckets.push({
+      le_label: format_bucket_bound(bound, is_duration),
+      count: cnt,
+    })
   }
-  buckets.push({ le_label: "+Inf", count: values.length(), })
   buckets
 }
 
@@ -127,7 +216,9 @@ fn format_metric_value(
         HistogramOverTime => "\{value.round().to_int64()} samples"
         _ =>
           if is_duration {
-            @model.format_duration_ns(value.round().to_int64())
+            @model.format_duration_ns(
+              (value * 1_000_000_000.0).round().to_int64(),
+            )
           } else {
             let scaled = (value * 100.0).round() / 100.0
             scaled.to_string()
@@ -458,6 +549,7 @@ fn eval_metrics(
   let group_order : Array[String] = []
   let mut is_duration = false
   let mut saw_any_val = false
+  let mut saw_float = false
 
   match attr_opt {
     Some(IntrinsicRef(Duration | TraceDuration | EventTimeSinceStart)) =>
@@ -499,7 +591,8 @@ fn eval_metrics(
                 is_duration = true
                 saw_any_val = true
               }
-              let d = ns.to_double()
+              // Grafana Tempo v2.9.5 reports duration metrics in seconds.
+              let d = ns.to_double() / 1_000_000_000.0
               group_samples.get(gkey).unwrap().push(d)
               obs_val = Some(d)
             }
@@ -512,6 +605,7 @@ fn eval_metrics(
             }
             Float(f) => {
               saw_any_val = true
+              saw_float = true
               is_duration = false
               group_samples.get(gkey).unwrap().push(f)
               obs_val = Some(f)
@@ -556,7 +650,7 @@ fn eval_metrics(
           let val_opt : Double? = if samples.length() == 0 {
             None
           } else {
-            Some(linear_quantile(samples, p))
+            Some(tempo_quantile(samples, p, is_duration, !saw_float))
           }
           series.push({
             labels: q_labels,
@@ -616,7 +710,11 @@ fn eval_metrics(
             }
           HistogramOverTime => {
             let b = build_histogram(samples, is_duration)
-            (Some(samples.length().to_double() * mult), samples.length(), b)
+            let mut bkt_total = 0
+            for bi = 0; bi < b.length(); bi = bi + 1 {
+              bkt_total = bkt_total + b[bi].count
+            }
+            (Some(bkt_total.to_double() * mult), bkt_total, b)
           }
           QuantileOverTime(_) | Compare(_, _, _, _) => (None, 0, [])
         }

@@ -19,7 +19,7 @@ pub struct Regex {
   pattern : String
   // private fields
 }
-pub fn Regex::compile(String) -> Self raise RegexError
+pub fn Regex::compile(String, dot_matches_nl? : Bool) -> Self raise RegexError
 pub fn Regex::has_metacharacters(Self) -> Bool
 pub fn Regex::instruction_count(Self) -> Int32
 pub fn Regex::is_full_match(Self, String) -> Bool

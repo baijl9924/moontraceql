@@ -101,13 +101,13 @@ priv struct Parser {
 }
 
 ///|
-fn Parser::new(pattern : String) -> Parser {
+fn Parser::new(pattern : String, dot_matches_nl : Bool) -> Parser {
   {
     chars: pattern.to_array(),
     pos: 0,
     case_insensitive: false,
     multiline: false,
-    dot_matches_nl: false,
+    dot_matches_nl,
     ungreedy: false,
     has_meta: false,
     group_depth: 0,
@@ -1049,14 +1049,19 @@ fn emit_node(
 
 ///|
 /// Compiles a TraceQL / RE2 regular expression into a bounded linear-time Thompson NFA.
-pub fn Regex::compile(pattern : String) -> Regex raise RegexError {
+/// Pass `dot_matches_nl=true` for TraceQL / PromQL default `(?s)` semantics (where `.`
+/// matches newlines unless disabled with `(?-s)`).
+pub fn Regex::compile(
+  pattern : String,
+  dot_matches_nl~ : Bool = false,
+) -> Regex raise RegexError {
   if pattern.length() > MAX_PATTERN_LEN {
     raise InvalidPattern(
       "Regex pattern exceeds maximum length (\{MAX_PATTERN_LEN} chars)",
       0,
     )
   }
-  let parser = Parser::new(pattern)
+  let parser = Parser::new(pattern, dot_matches_nl)
   let ast = parser.parse_alt()
   if parser.pos < parser.chars.length() {
     raise InvalidPattern("Unexpected trailing token", parser.pos)

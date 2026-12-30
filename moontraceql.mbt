@@ -39,11 +39,88 @@ pub fn format_query(source : String) -> String raise @parser.ParseError {
 }
 
 ///|
+/// A parsed, lint-validated, and plan-compiled TraceQL v2 query with pre-compiled
+/// Thompson NFA regex patterns ready for repeated execution across trace stores.
+pub struct CompiledQuery {
+  source : String
+  formatted : String
+  ast : @ast.Query
+  diagnostics : Array[@linter.Diagnostic]
+  strict_tempo : Bool
+  priv prepared : @engine.PreparedQuery
+}
+
+///|
+/// Returns the number of pre-compiled Thompson NFA regexes cached inside this query.
+pub fn CompiledQuery::cached_regex_count(self : CompiledQuery) -> Int32 {
+  self.prepared.cached_regex_count()
+}
+
+///|
 /// Parses a TraceQL v2 query and runs static semantic validation and performance linting.
+/// Set `strict_tempo=true` to also reject MoonTraceQL extensions not implemented in
+/// Grafana Tempo v2.9.5 (`parent`, `parent.*`, `childCount`, scalar pipelines/arithmetic,
+/// and metrics `by(...)` with more than 7 attributes).
 pub fn lint_query(
   source : String,
+  strict_tempo~ : Bool = false,
 ) -> Array[@linter.Diagnostic] raise @parser.ParseError {
-  @linter.lint(@parser.parse(source))
+  @linter.lint(@parser.parse(source), strict_tempo~)
+}
+
+///|
+/// Parses, validates, and compiles a TraceQL v2 query once for repeated execution.
+pub fn compile_query(
+  source : String,
+  strict_tempo~ : Bool = false,
+) -> CompiledQuery raise QueryError {
+  let ast = @parser.parse(source) catch { e => raise ParseFailure(e) }
+  let diagnostics = @linter.lint(ast, strict_tempo~)
+  if @linter.has_errors(diagnostics) {
+    raise ValidationFailure(diagnostics)
+  }
+  let prepared = @engine.compile(ast) catch { e => raise EvalFailure(e) }
+  {
+    source,
+    formatted: @ast.format_query(ast),
+    ast,
+    diagnostics,
+    strict_tempo,
+    prepared,
+  }
+}
+
+///|
+/// Executes a pre-compiled `CompiledQuery` against an in-memory `TraceStore`.
+pub fn execute_compiled(
+  store : @model.TraceStore,
+  compiled : CompiledQuery,
+) -> @engine.EvalOutput raise QueryError {
+  @engine.eval_prepared(store, compiled.prepared) catch {
+    e => raise EvalFailure(e)
+  }
+}
+
+///|
+/// Evaluates a pre-compiled `CompiledQuery` over evenly spaced time buckets.
+pub fn execute_range_compiled(
+  store : @model.TraceStore,
+  compiled : CompiledQuery,
+  step_ns~ : Int64,
+  start_ns~ : Int64? = None,
+  end_ns~ : Int64? = None,
+  empty_policy~ : @engine.EmptyBucketPolicy = Auto,
+) -> @engine.RangeMetricsResult raise QueryError {
+  @engine.eval_range_prepared(
+    store,
+    compiled.prepared,
+    step_ns~,
+    start_ns~,
+    end_ns~,
+    empty_policy~,
+  ) catch {
+    e => raise EvalFailure(e)
+  }
 }
 
 ///|
@@ -108,15 +185,10 @@ pub fn parse_otlp_auto(
 pub fn execute(
   store : @model.TraceStore,
   query_source : String,
+  strict_tempo~ : Bool = false,
 ) -> @engine.EvalOutput raise QueryError {
-  let query = @parser.parse(query_source) catch { e => raise ParseFailure(e) }
-  let diags = @linter.lint(query)
-  if @linter.has_errors(diags) {
-    raise ValidationFailure(diags)
-  }
-  @engine.eval(store, query) catch {
-    e => raise EvalFailure(e)
-  }
+  let compiled = compile_query(query_source, strict_tempo~)
+  execute_compiled(store, compiled)
 }
 
 ///|
@@ -161,22 +233,17 @@ pub fn execute_range(
   start_ns~ : Int64? = None,
   end_ns~ : Int64? = None,
   empty_policy~ : @engine.EmptyBucketPolicy = Auto,
+  strict_tempo~ : Bool = false,
 ) -> @engine.RangeMetricsResult raise QueryError {
-  let query = @parser.parse(query_source) catch { e => raise ParseFailure(e) }
-  let diags = @linter.lint(query)
-  if @linter.has_errors(diags) {
-    raise ValidationFailure(diags)
-  }
-  @engine.eval_range_metrics(
+  let compiled = compile_query(query_source, strict_tempo~)
+  execute_range_compiled(
     store,
-    query,
+    compiled,
     step_ns~,
     start_ns~,
     end_ns~,
     empty_policy~,
-  ) catch {
-    e => raise EvalFailure(e)
-  }
+  )
 }
 
 ///|
@@ -243,11 +310,12 @@ pub fn query_otlp(
   otlp_json : String,
   query_source : String,
   strict~ : Bool = false,
+  strict_tempo~ : Bool = false,
 ) -> @engine.EvalOutput raise QueryError {
   let store = @model.parse_otlp_json(otlp_json, strict~) catch {
     e => raise OtlpError(e)
   }
-  execute(store, query_source)
+  execute(store, query_source, strict_tempo~)
 }
 
 ///|

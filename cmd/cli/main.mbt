@@ -7,7 +7,7 @@ fn print_cli_usage() -> Unit {
     "  moon run --target native cmd/cli -- stats [--file <otlp|jaeger|zipkin.json|ndjson>] [--strict] [--json]",
   )
   println(
-    "  moon run --target native cmd/cli -- query [--file <path>] [--strict] [--step <dur>] [--empty-buckets <auto|null|zero>] [--json] '<traceql>'",
+    "  moon run --target native cmd/cli -- query [--file <path>] [--strict] [--strict-tempo] [--step <dur>] [--empty-buckets <auto|null|zero>] [--json] '<traceql>'",
   )
   println(
     "  moon run --target native cmd/cli -- links [--file <path>] [--strict] [--json] [trace_id]",
@@ -18,7 +18,9 @@ fn print_cli_usage() -> Unit {
   println(
     "  moon run --target native cmd/cli -- waterfall [--file <path>] [--json] [trace_id]",
   )
-  println("  moon run --target native cmd/cli -- lint [--json] '<traceql>'")
+  println(
+    "  moon run --target native cmd/cli -- lint [--strict-tempo] [--json] '<traceql>'",
+  )
   println("  moon run --target native cmd/cli -- fmt '<traceql>'")
 }
 
@@ -29,6 +31,7 @@ priv struct NativeFlags {
   mut empty_policy_str : String?
   mut json_mode : Bool
   mut strict_mode : Bool
+  mut strict_tempo : Bool
   mut flag_error : String?
   positionals : Array[String]
 }
@@ -54,17 +57,28 @@ fn parse_native_flags(args : Array[String], start : Int32) -> NativeFlags {
     empty_policy_str: None,
     json_mode: false,
     strict_mode: false,
+    strict_tempo: false,
     flag_error: None,
     positionals: [],
   }
   let mut i = start
+  let mut end_of_flags = false
   while i < args.length() {
     let a = args[i]
-    if a == "--json" {
+    if end_of_flags {
+      flags.positionals.push(a)
+      i = i + 1
+    } else if a == "--" {
+      end_of_flags = true
+      i = i + 1
+    } else if a == "--json" {
       flags.json_mode = true
       i = i + 1
     } else if a == "--strict" {
       flags.strict_mode = true
+      i = i + 1
+    } else if a == "--strict-tempo" {
+      flags.strict_tempo = true
       i = i + 1
     } else if a == "--step" {
       if i + 1 < args.length() && !args[i + 1].has_prefix("-") {
@@ -94,6 +108,11 @@ fn parse_native_flags(args : Array[String], start : Int32) -> NativeFlags {
         flags.flag_error = Some("Flag `\{a}` requires a file path argument")
         break
       }
+    } else if a.has_prefix("-") {
+      flags.flag_error = Some(
+        "Unknown flag `\{a}` (run with `--help` for usage)",
+      )
+      break
     } else {
       flags.positionals.push(a)
       i = i + 1
@@ -184,7 +203,9 @@ async fn main {
         fail_native_cli(flags.json_mode, "Missing query argument.")
         return
       }
-      let diags = Ok(@tql.lint_query(flags.positionals[0])) catch {
+      let diags = Ok(
+        @tql.lint_query(flags.positionals[0], strict_tempo=flags.strict_tempo),
+      ) catch {
         e => Err(Show::to_string(e))
       }
       match diags {
@@ -218,7 +239,9 @@ async fn main {
           return
         }
       }
-      let diags : Array[@linter.Diagnostic]? = Some(@tql.lint_query(q)) catch {
+      let diags : Array[@linter.Diagnostic]? = Some(
+        @tql.lint_query(q, strict_tempo=flags.strict_tempo),
+      ) catch {
         err => {
           fail_native_cli(flags.json_mode, Show::to_string(err))
           return
@@ -271,7 +294,13 @@ async fn main {
             None => Auto
           }
           let range_res = Ok(
-            @tql.execute_range(store, q, step_ns~, empty_policy=policy),
+            @tql.execute_range(
+              store,
+              q,
+              step_ns~,
+              empty_policy=policy,
+              strict_tempo=flags.strict_tempo,
+            ),
           ) catch {
             err => Err(Show::to_string(err))
           }
@@ -286,7 +315,7 @@ async fn main {
           }
         }
         None => {
-          let res = Ok(@tql.execute(store, q)) catch {
+          let res = Ok(@tql.execute(store, q, strict_tempo=flags.strict_tempo)) catch {
             err => Err(Show::to_string(err))
           }
           match res {

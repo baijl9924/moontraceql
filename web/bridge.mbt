@@ -194,6 +194,19 @@ pub fn analyze_query_with_mode_json(
   query : String,
   strict : Bool,
 ) -> String {
+  analyze_query_options_json(otlp_input, query, strict, false)
+}
+
+///|
+/// Full query analysis endpoint supporting both strict OTLP ID validation and
+/// strict Grafana Tempo v2.9.5 compatibility checking (`E007` for extensions).
+#export_name("analyze_query_options_json")
+pub fn analyze_query_options_json(
+  otlp_input : String,
+  query : String,
+  strict : Bool,
+  strict_tempo : Bool,
+) -> String {
   let t_total = @bench.monotonic_clock_start()
   let (store, parse_ms, cache_hit) = match
     get_or_parse_store(otlp_input, strict) {
@@ -227,7 +240,7 @@ pub fn analyze_query_with_mode_json(
   }
 
   let formatted = @ast.format_query(ast_query)
-  let diags = @linter.lint(ast_query)
+  let diags = @linter.lint(ast_query, strict_tempo~)
   let has_errors = @linter.has_errors(diags)
   if has_errors {
     let total_us = @bench.monotonic_clock_end(t_total)
@@ -321,6 +334,22 @@ pub fn analyze_range_query_json(
   empty_policy_str : String,
   strict : Bool,
 ) -> String {
+  analyze_range_query_options_json(
+    otlp_input, query, step_str, empty_policy_str, strict, false,
+  )
+}
+
+///|
+/// Same as `analyze_range_query_json`, with explicit `strict_tempo` compatibility checking.
+#export_name("analyze_range_query_options_json")
+pub fn analyze_range_query_options_json(
+  otlp_input : String,
+  query : String,
+  step_str : String,
+  empty_policy_str : String,
+  strict : Bool,
+  strict_tempo : Bool,
+) -> String {
   let t_total = @bench.monotonic_clock_start()
   let (store, parse_ms, cache_hit) = match
     get_or_parse_store(otlp_input, strict) {
@@ -384,7 +413,7 @@ pub fn analyze_range_query_json(
   }
 
   let formatted = @ast.format_query(ast_query)
-  let diags = @linter.lint(ast_query)
+  let diags = @linter.lint(ast_query, strict_tempo~)
   if @linter.has_errors(diags) {
     let total_us = @bench.monotonic_clock_end(t_total)
     return j_obj([

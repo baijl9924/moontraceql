@@ -48,8 +48,8 @@ test "end-to-end TraceQL metrics p95 latency and histogram rendering" {
   )
   let rendered = @moontraceql.render_eval_output(hist)
   assert_true(rendered.contains("2 samples"))
-  assert_true(rendered.contains("le<=100ms: 1"))
-  assert_true(rendered.contains("le<=+Inf: 2"))
+  assert_true(rendered.contains("le<=0.067108864: 1"))
+  assert_true(rendered.contains("le<=0.536870912: 1"))
 }
 
 ///|

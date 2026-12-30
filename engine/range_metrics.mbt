@@ -406,6 +406,29 @@ fn eval_compare_range(
 }
 
 ///|
+/// Evaluates a pre-compiled `PreparedQuery` over evenly spaced time buckets.
+pub fn eval_range_prepared(
+  store : @model.TraceStore,
+  prepared : PreparedQuery,
+  step_ns~ : Int64,
+  start_ns~ : Int64? = None,
+  end_ns~ : Int64? = None,
+  empty_policy~ : EmptyBucketPolicy = Auto,
+) -> RangeMetricsResult raise EvalError {
+  eval_range_with_plan(
+    store,
+    prepared.query,
+    prepared.plan,
+    prepared.hint_cfg,
+    prepared.regex_cache,
+    step_ns~,
+    start_ns~,
+    end_ns~,
+    empty_policy~,
+  )
+}
+
+///|
 /// Evaluates a TraceQL metrics query over evenly spaced time buckets
 /// `[start_ns, end_ns]` with step `step_ns` (nanoseconds).
 ///
@@ -419,11 +442,37 @@ pub fn eval_range_metrics(
   end_ns~ : Int64? = None,
   empty_policy~ : EmptyBucketPolicy = Auto,
 ) -> RangeMetricsResult raise EvalError {
+  let plan = build_pipeline_plan(query)
+  let hint_cfg = extract_hints(query.hints)
+  let regex_cache : Map[String, @regex.Regex] = Map([])
+  eval_range_with_plan(
+    store,
+    query,
+    plan,
+    hint_cfg,
+    regex_cache,
+    step_ns~,
+    start_ns~,
+    end_ns~,
+    empty_policy~,
+  )
+}
+
+///|
+fn eval_range_with_plan(
+  store : @model.TraceStore,
+  query : @ast.Query,
+  plan : ParsedPipelinePlan,
+  hint_cfg : HintConfig,
+  regex_cache : Map[String, @regex.Regex],
+  step_ns~ : Int64,
+  start_ns~ : Int64? = None,
+  end_ns~ : Int64? = None,
+  empty_policy~ : EmptyBucketPolicy = Auto,
+) -> RangeMetricsResult raise EvalError {
   if step_ns <= 0L {
     raise InvalidQuery("Range metric `step` must be greater than 0ns")
   }
-  let plan = build_pipeline_plan(query)
-  let hint_cfg = extract_hints(query.hints)
   let mult = hint_metric_multiplier(hint_cfg)
 
   let (func, attr_opt, group_by) = match plan.metrics_stage {
@@ -459,7 +508,6 @@ pub fn eval_range_metrics(
     )
   }
   let bucket_count = bucket_count_64.to_int()
-  let regex_cache : Map[String, @regex.Regex] = Map([])
 
   match func {
     Compare(filter_expr, top_n, sel_start, sel_end) =>
@@ -488,6 +536,7 @@ pub fn eval_range_metrics(
   let group_order : Array[String] = []
   let mut is_duration = false
   let mut saw_any_val = false
+  let mut saw_float = false
 
   match attr_opt {
     Some(IntrinsicRef(Duration | TraceDuration | EventTimeSinceStart)) =>
@@ -565,7 +614,7 @@ pub fn eval_range_metrics(
                 is_duration = true
                 saw_any_val = true
               }
-              samples_arr.push(ns.to_double())
+              samples_arr.push(ns.to_double() / 1_000_000_000.0)
             }
             Int(n) => {
               saw_any_val = true
@@ -574,6 +623,7 @@ pub fn eval_range_metrics(
             }
             Float(f) => {
               saw_any_val = true
+              saw_float = true
               is_duration = false
               samples_arr.push(f)
             }
@@ -615,7 +665,7 @@ pub fn eval_range_metrics(
             let val_opt : Double? = if s_arr.length() == 0 {
               empty_bucket_value(func, empty_policy)
             } else {
-              Some(linear_quantile(s_arr, p))
+              Some(tempo_quantile(s_arr, p, is_duration, !saw_float))
             }
             points.push({
               timestamp_ns: b_start,

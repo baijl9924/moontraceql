@@ -196,12 +196,7 @@ pub fn resolve_intrinsic(
     Duration => Duration(span.duration_ns())
     Name => Str(span.name)
     Status => Status(span.status)
-    StatusMessage =>
-      if span.status_message == "" {
-        Nil
-      } else {
-        Str(span.status_message)
-      }
+    StatusMessage => Str(span.status_message)
     Kind => Kind(span.kind)
     SpanId => Str(span.span_id)
     ParentId => Str(span.parent_span_id)
@@ -214,18 +209,8 @@ pub fn resolve_intrinsic(
     NestedSetParent => Int(span.nested_set_parent.to_int64())
     ChildCount => Int(span.children.length().to_int64())
     Parent => if span.parent_index < 0 { Nil } else { Str(span.parent_span_id) }
-    InstrumentationName =>
-      if span.instrumentation_name == "" {
-        Nil
-      } else {
-        Str(span.instrumentation_name)
-      }
-    InstrumentationVersion =>
-      if span.instrumentation_version == "" {
-        Nil
-      } else {
-        Str(span.instrumentation_version)
-      }
+    InstrumentationName => Str(span.instrumentation_name)
+    InstrumentationVersion => Str(span.instrumentation_version)
     EventName =>
       if span.events.length() > 0 {
         Str(span.events[0].name)
@@ -602,7 +587,7 @@ fn match_regex_val(
   let re = match regex_cache.get(pat) {
     Some(cached) => cached
     None => {
-      let compiled = @regex.Regex::compile(pat) catch {
+      let compiled = @regex.Regex::compile(pat, dot_matches_nl=true) catch {
         err => raise InvalidRegex(Show::to_string(err))
       }
       regex_cache[pat] = compiled
@@ -705,7 +690,10 @@ fn eval_field_value(
     Literal(v) => v
     Attr(a) => resolve_attr(trace, span, a)
     Unary(Not, inner) =>
-      Bool(!is_truthy(eval_field_value(trace, span, inner, regex_cache)))
+      match eval_field_value(trace, span, inner, regex_cache) {
+        Bool(b) => Bool(!b)
+        _ => Nil
+      }
     Unary(Neg, inner) =>
       match eval_field_value(trace, span, inner, regex_cache) {
         Int(i) => Int(-i)
@@ -713,18 +701,22 @@ fn eval_field_value(
         Duration(ns) => Duration(-ns)
         _ => Nil
       }
-    Binary(And, lhs, rhs) =>
-      if !is_truthy(eval_field_value(trace, span, lhs, regex_cache)) {
-        Bool(false)
-      } else {
-        Bool(is_truthy(eval_field_value(trace, span, rhs, regex_cache)))
+    Binary(And, lhs, rhs) => {
+      let lv = eval_field_value(trace, span, lhs, regex_cache)
+      let rv = eval_field_value(trace, span, rhs, regex_cache)
+      match (lv, rv) {
+        (Bool(a), Bool(b)) => Bool(a && b)
+        _ => Bool(false)
       }
-    Binary(Or, lhs, rhs) =>
-      if is_truthy(eval_field_value(trace, span, lhs, regex_cache)) {
-        Bool(true)
-      } else {
-        Bool(is_truthy(eval_field_value(trace, span, rhs, regex_cache)))
+    }
+    Binary(Or, lhs, rhs) => {
+      let lv = eval_field_value(trace, span, lhs, regex_cache)
+      let rv = eval_field_value(trace, span, rhs, regex_cache)
+      match (lv, rv) {
+        (Bool(a), Bool(b)) => Bool(a || b)
+        _ => Bool(false)
       }
+    }
     Binary(Eq | NotEq, Literal(Nil), Literal(Nil)) =>
       // Tempo 2.9.x: both `nil = nil` and `nil != nil` evaluate to false.
       Bool(false)
@@ -749,33 +741,48 @@ fn eval_field_value(
       lhs,
       rhs,
     ) => {
-      // Support multi-valued event/link attributes existentially
+      // Tempo v2.9.5 multi-valued event/link attributes use existential ANY semantics
+      // across all operators (=, !=, =~, !~, <, <=, >, >=), matching OTLP arrayValue.
       match lhs {
         Attr(attr_ref) =>
           match resolve_multi_values(trace, span, attr_ref) {
             Some(vals) => {
               let rv = eval_field_value(trace, span, rhs, regex_cache)
               if vals.length() == 0 {
-                return Bool(compare_values(op, Nil, rv, regex_cache))
+                return match attr_ref {
+                  IntrinsicRef(EventName | LinkTraceId | LinkSpanId) => Nil
+                  _ => Bool(false)
+                }
               }
-              match op {
-                NotEq | NotRegexEq => {
-                  for i = 0; i < vals.length(); i = i + 1 {
-                    if !compare_values(op, vals[i], rv, regex_cache) {
-                      return Bool(false)
-                    }
-                  }
+              for i = 0; i < vals.length(); i = i + 1 {
+                if compare_values(op, vals[i], rv, regex_cache) {
                   return Bool(true)
                 }
-                _ => {
-                  for i = 0; i < vals.length(); i = i + 1 {
-                    if compare_values(op, vals[i], rv, regex_cache) {
-                      return Bool(true)
-                    }
-                  }
-                  return Bool(false)
+              }
+              return Bool(false)
+            }
+            None => ()
+          }
+        _ => ()
+      }
+      match rhs {
+        Attr(attr_ref) =>
+          match resolve_multi_values(trace, span, attr_ref) {
+            Some(vals) => {
+              let lv = eval_field_value(trace, span, lhs, regex_cache)
+              if vals.length() == 0 {
+                return match attr_ref {
+                  IntrinsicRef(EventName | LinkTraceId | LinkSpanId) => Nil
+                  _ => Bool(false)
                 }
               }
+              let flipped = flip_cmp_op(op)
+              for i = 0; i < vals.length(); i = i + 1 {
+                if compare_values(flipped, vals[i], lv, regex_cache) {
+                  return Bool(true)
+                }
+              }
+              return Bool(false)
             }
             None => ()
           }
@@ -911,7 +918,7 @@ fn compute_has_descendant(
 }
 
 ///|
-/// O(N) direct-parent check: marks spans whose direct parent is in `in_set`.
+/// O(N) direct-parent check: marks rooted spans whose direct rooted parent is in `in_set`.
 fn compute_has_parent_in(
   trace : @model.Trace,
   in_set : Array[Bool],
@@ -919,8 +926,12 @@ fn compute_has_parent_in(
   let n = trace.spans.length()
   let result : Array[Bool] = Array::make(n, false)
   for i = 0; i < n; i = i + 1 {
-    let p = trace.spans[i].parent_index
-    if p >= 0 && p < n && in_set[p] {
+    let sp = trace.spans[i]
+    if sp.nested_set_left <= 0 {
+      continue
+    }
+    let p = sp.parent_index
+    if p >= 0 && p < n && trace.spans[p].nested_set_left > 0 && in_set[p] {
       result[i] = true
     }
   }
@@ -928,7 +939,7 @@ fn compute_has_parent_in(
 }
 
 ///|
-/// O(N) direct-child check: marks spans that have at least one direct child in `in_set`.
+/// O(N) direct-child check: marks rooted spans that have at least one direct rooted child in `in_set`.
 fn compute_has_child_in(
   trace : @model.Trace,
   in_set : Array[Bool],
@@ -936,9 +947,9 @@ fn compute_has_child_in(
   let n = trace.spans.length()
   let result : Array[Bool] = Array::make(n, false)
   for i = 0; i < n; i = i + 1 {
-    if in_set[i] {
+    if in_set[i] && trace.spans[i].nested_set_left > 0 {
       let p = trace.spans[i].parent_index
-      if p >= 0 && p < n {
+      if p >= 0 && p < n && trace.spans[p].nested_set_left > 0 {
         result[p] = true
       }
     }
@@ -947,26 +958,25 @@ fn compute_has_child_in(
 }
 
 ///|
-/// O(N) sibling check: marks spans sharing a `parent_index` with a distinct span in `in_set`.
+/// O(N) sibling check: marks rooted spans sharing a `nested_set_parent` with a distinct
+/// rooted span in `in_set` (orphan spans with `nested_set_left == 0` are excluded).
 fn compute_has_sibling_in(
   trace : @model.Trace,
   in_set : Array[Bool],
 ) -> Array[Bool] {
   let n = trace.spans.length()
-  let counts : Array[Int32] = Array::make(n + 1, 0)
+  let counts : Map[Int32, Int32] = Map([])
   for i = 0; i < n; i = i + 1 {
-    if in_set[i] {
-      let slot = trace.spans[i].parent_index + 1
-      if slot >= 0 && slot <= n {
-        counts[slot] = counts[slot] + 1
-      }
+    if in_set[i] && trace.spans[i].nested_set_left > 0 {
+      let key = trace.spans[i].nested_set_parent
+      counts[key] = counts.get(key).unwrap_or(0) + 1
     }
   }
   let result : Array[Bool] = Array::make(n, false)
   for i = 0; i < n; i = i + 1 {
-    let slot = trace.spans[i].parent_index + 1
-    if slot >= 0 && slot <= n {
-      let c = counts[slot]
+    if trace.spans[i].nested_set_left > 0 {
+      let key = trace.spans[i].nested_set_parent
+      let c = counts.get(key).unwrap_or(0)
       if c > 1 || (c == 1 && !in_set[i]) {
         result[i] = true
       }
@@ -1523,16 +1533,149 @@ fn eval_trace_spansets(
 }
 
 ///|
-/// Evaluates a parsed TraceQL v2 query against an in-memory `TraceStore`.
-/// Automatically dispatches to TraceQL Metrics evaluation when a metrics stage is present.
-pub fn eval(
-  store : @model.TraceStore,
-  query : @ast.Query,
-) -> EvalOutput raise EvalError {
-  let regex_cache : Map[String, @regex.Regex] = Map([])
+/// Pre-compiled query plan holding the parsed AST, validated pipeline plan, hint
+/// configuration, and pre-compiled Thompson NFA regexes for repeated evaluation
+/// across trace stores without reparsing or recompiling patterns.
+pub struct PreparedQuery {
+  query : @ast.Query
+  priv plan : ParsedPipelinePlan
+  priv hint_cfg : HintConfig
+  priv regex_cache : Map[String, @regex.Regex]
+}
+
+///|
+fn precompile_regex_pattern(
+  pat : String,
+  regex_cache : Map[String, @regex.Regex],
+) -> Unit raise EvalError {
+  if regex_cache.contains(pat) {
+    return
+  }
+  let compiled = @regex.Regex::compile(pat, dot_matches_nl=true) catch {
+    err => raise InvalidRegex(Show::to_string(err))
+  }
+  regex_cache[pat] = compiled
+}
+
+///|
+fn precompile_field_regexes(
+  expr : @ast.FieldExpr,
+  regex_cache : Map[String, @regex.Regex],
+) -> Unit raise EvalError {
+  match expr {
+    Empty | Literal(_) | Attr(_) => ()
+    Unary(_, inner) => precompile_field_regexes(inner, regex_cache)
+    Binary(RegexEq | NotRegexEq, lhs, rhs) => {
+      match rhs {
+        Literal(Str(pat)) => precompile_regex_pattern(pat, regex_cache)
+        _ => ()
+      }
+      match lhs {
+        Literal(Str(pat)) => precompile_regex_pattern(pat, regex_cache)
+        _ => ()
+      }
+      precompile_field_regexes(lhs, regex_cache)
+      precompile_field_regexes(rhs, regex_cache)
+    }
+    Binary(_, lhs, rhs) => {
+      precompile_field_regexes(lhs, regex_cache)
+      precompile_field_regexes(rhs, regex_cache)
+    }
+  }
+}
+
+///|
+fn precompile_scalar_regexes(
+  expr : @ast.ScalarExpr,
+  regex_cache : Map[String, @regex.Regex],
+) -> Unit raise EvalError {
+  match expr {
+    ScalarLiteral(_) => ()
+    AggregateExpr(_, Some(fe)) => precompile_field_regexes(fe, regex_cache)
+    AggregateExpr(_, None) => ()
+    ScalarPipeline(stages, _, fe_opt, _) => {
+      for i = 0; i < stages.length(); i = i + 1 {
+        precompile_stage_regexes(stages[i], regex_cache)
+      }
+      match fe_opt {
+        Some(fe) => precompile_field_regexes(fe, regex_cache)
+        None => ()
+      }
+    }
+    ScalarBinary(_, l, r) => {
+      precompile_scalar_regexes(l, regex_cache)
+      precompile_scalar_regexes(r, regex_cache)
+    }
+  }
+}
+
+///|
+fn precompile_spanset_regexes(
+  expr : @ast.SpansetExpr,
+  regex_cache : Map[String, @regex.Regex],
+) -> Unit raise EvalError {
+  match expr {
+    Selector(fe, _) => precompile_field_regexes(fe, regex_cache)
+    BinarySpanset(_, l, r, _) => {
+      precompile_spanset_regexes(l, regex_cache)
+      precompile_spanset_regexes(r, regex_cache)
+    }
+    PipelineExpr(stages, _) =>
+      for i = 0; i < stages.length(); i = i + 1 {
+        precompile_stage_regexes(stages[i], regex_cache)
+      }
+  }
+}
+
+///|
+fn precompile_stage_regexes(
+  stage : @ast.PipelineStage,
+  regex_cache : Map[String, @regex.Regex],
+) -> Unit raise EvalError {
+  match stage {
+    SpansetStage(se, _) => precompile_spanset_regexes(se, regex_cache)
+    By(fe, _) => precompile_field_regexes(fe, regex_cache)
+    ScalarFilter(_, l, r, _) => {
+      precompile_scalar_regexes(l, regex_cache)
+      precompile_scalar_regexes(r, regex_cache)
+    }
+    MetricsOp(Compare(fe, _, _, _), _, _, _) =>
+      precompile_field_regexes(fe, regex_cache)
+    Select(_, _)
+    | Coalesce(_)
+    | MetricsOp(_, _, _, _)
+    | MetricsSecondStage(_, _, _) => ()
+  }
+}
+
+///|
+/// Compiles a parsed TraceQL v2 AST into a reusable `PreparedQuery`, building
+/// the pipeline plan and pre-compiling all static Thompson NFA regex patterns.
+pub fn compile(query : @ast.Query) -> PreparedQuery raise EvalError {
   let plan = build_pipeline_plan(query)
   let hint_cfg = extract_hints(query.hints)
+  let regex_cache : Map[String, @regex.Regex] = Map([])
+  precompile_spanset_regexes(query.spanset, regex_cache)
+  for i = 0; i < query.pipeline.length(); i = i + 1 {
+    precompile_stage_regexes(query.pipeline[i], regex_cache)
+  }
+  { query, plan, hint_cfg, regex_cache, }
+}
 
+///|
+/// Returns the number of pre-compiled regex patterns cached in this prepared query.
+pub fn PreparedQuery::cached_regex_count(self : PreparedQuery) -> Int32 {
+  self.regex_cache.length()
+}
+
+///|
+fn eval_with_plan(
+  store : @model.TraceStore,
+  query : @ast.Query,
+  plan : ParsedPipelinePlan,
+  hint_cfg : HintConfig,
+  regex_cache : Map[String, @regex.Regex],
+) -> EvalOutput raise EvalError {
   let apply_sampling = !(plan.metrics_stage is None)
   let matched_traces : Array[MatchedTrace] = []
   let matched_starts : Array[Int64] = []
@@ -1646,4 +1789,33 @@ pub fn eval(
         TraceResults(matched_traces)
       }
   }
+}
+
+///|
+/// Evaluates a pre-compiled `PreparedQuery` against an in-memory `TraceStore`,
+/// reusing its pipeline plan and compiled Thompson NFA regex cache.
+pub fn eval_prepared(
+  store : @model.TraceStore,
+  prepared : PreparedQuery,
+) -> EvalOutput raise EvalError {
+  eval_with_plan(
+    store,
+    prepared.query,
+    prepared.plan,
+    prepared.hint_cfg,
+    prepared.regex_cache,
+  )
+}
+
+///|
+/// Evaluates a parsed TraceQL v2 query against an in-memory `TraceStore`.
+/// Automatically dispatches to TraceQL Metrics evaluation when a metrics stage is present.
+pub fn eval(
+  store : @model.TraceStore,
+  query : @ast.Query,
+) -> EvalOutput raise EvalError {
+  let regex_cache : Map[String, @regex.Regex] = Map([])
+  let plan = build_pipeline_plan(query)
+  let hint_cfg = extract_hints(query.hints)
+  eval_with_plan(store, query, plan, hint_cfg, regex_cache)
 }

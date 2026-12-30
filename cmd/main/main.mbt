@@ -12,7 +12,7 @@ fn print_usage() -> Unit {
     "  moon run cmd/main -- stats [--file <path>] [--json]    Inspect loaded OTLP, Jaeger, or Zipkin trace inventory",
   )
   println(
-    "  moon run cmd/main -- query [--file <path>] [--strict] [--step <dur>] [--empty-buckets <auto|null|zero>] [--json] '<traceql>'",
+    "  moon run cmd/main -- query [--file <path>] [--strict] [--strict-tempo] [--step <dur>] [--empty-buckets <auto|null|zero>] [--json] '<traceql>'",
   )
   println(
     "  moon run cmd/main -- links [--file <path>] [--strict] [--json] [trace_id]",
@@ -21,7 +21,7 @@ fn print_usage() -> Unit {
     "  moon run cmd/main -- diff [--file <path>] [--json] <baseline_id> <candidate_id>",
   )
   println(
-    "  moon run cmd/main -- lint [--json] '<traceql>'         Run static semantic checks & performance linter",
+    "  moon run cmd/main -- lint [--strict-tempo] [--json] '<traceql>' Run static semantic checks & performance linter",
   )
   println(
     "  moon run cmd/main -- fmt '<traceql>'                   Pretty-print a TraceQL query in canonical form",
@@ -42,6 +42,7 @@ priv struct CliFlags {
   mut empty_policy_str : String?
   mut json_mode : Bool
   mut strict_mode : Bool
+  mut strict_tempo : Bool
   mut flag_error : String?
   positionals : Array[String]
 }
@@ -67,17 +68,28 @@ fn parse_flags(args : Array[String], start : Int32) -> CliFlags {
     empty_policy_str: None,
     json_mode: false,
     strict_mode: false,
+    strict_tempo: false,
     flag_error: None,
     positionals: [],
   }
   let mut i = start
+  let mut end_of_flags = false
   while i < args.length() {
     let a = args[i]
-    if a == "--json" {
+    if end_of_flags {
+      flags.positionals.push(a)
+      i = i + 1
+    } else if a == "--" {
+      end_of_flags = true
+      i = i + 1
+    } else if a == "--json" {
       flags.json_mode = true
       i = i + 1
     } else if a == "--strict" {
       flags.strict_mode = true
+      i = i + 1
+    } else if a == "--strict-tempo" {
+      flags.strict_tempo = true
       i = i + 1
     } else if a == "--step" {
       if i + 1 < args.length() && !args[i + 1].has_prefix("-") {
@@ -107,6 +119,11 @@ fn parse_flags(args : Array[String], start : Int32) -> CliFlags {
         flags.flag_error = Some("Flag `\{a}` requires a file path argument")
         break
       }
+    } else if a.has_prefix("-") {
+      flags.flag_error = Some(
+        "Unknown flag `\{a}` (run with `--help` for usage)",
+      )
+      break
     } else {
       flags.positionals.push(a)
       i = i + 1
@@ -140,7 +157,7 @@ fn run_demo() -> Unit {
     "==========================================================================",
   )
   println(
-    " MoonTraceQL v0.2.0: Pure-MoonBit OpenTelemetry TraceQL v2 Engine Demo",
+    " MoonTraceQL v0.3.0: Pure-MoonBit OpenTelemetry TraceQL v2 Engine Demo",
   )
   println(
     "==========================================================================",
@@ -311,7 +328,9 @@ fn main {
         return
       }
       let q = flags.positionals[0]
-      let diags = Ok(@tql.lint_query(q)) catch { e => Err(Show::to_string(e)) }
+      let diags = Ok(@tql.lint_query(q, strict_tempo=flags.strict_tempo)) catch {
+        e => Err(Show::to_string(e))
+      }
       match diags {
         Ok(list) => {
           if flags.json_mode {
@@ -346,7 +365,9 @@ fn main {
           return
         }
       }
-      let diags : Array[@linter.Diagnostic]? = Some(@tql.lint_query(q)) catch {
+      let diags : Array[@linter.Diagnostic]? = Some(
+        @tql.lint_query(q, strict_tempo=flags.strict_tempo),
+      ) catch {
         err => {
           fail_cli(flags.json_mode, Show::to_string(err))
           return
@@ -399,7 +420,13 @@ fn main {
             None => Auto
           }
           let range_res = Ok(
-            @tql.execute_range(store, q, step_ns~, empty_policy=policy),
+            @tql.execute_range(
+              store,
+              q,
+              step_ns~,
+              empty_policy=policy,
+              strict_tempo=flags.strict_tempo,
+            ),
           ) catch {
             err => Err(Show::to_string(err))
           }
@@ -414,7 +441,7 @@ fn main {
           }
         }
         None => {
-          let res = Ok(@tql.execute(store, q)) catch {
+          let res = Ok(@tql.execute(store, q, strict_tempo=flags.strict_tempo)) catch {
             err => Err(Show::to_string(err))
           }
           match res {

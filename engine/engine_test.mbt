@@ -249,8 +249,9 @@ test "evaluate TraceQL metrics: count_over_time, quantile_over_time, and histogr
   match @engine.eval(store, q_p95) {
     MetricResults(m) => {
       assert_eq(m.series.length(), 1)
-      // payment-svc durations: 60ms and 340ms -> median 200ms
-      assert_eq(m.series[0].formatted_value, "200ms")
+      // payment-svc durations: 60ms (bucket 2^26 ns = 67.108864ms) and 340ms (bucket 2^29 ns = 536.870912ms)
+      // Tempo v2.9.5 Log2 quantile at p=0.5: rank = ceil(0.5 * 2) = 1 -> 67.108864ms
+      assert_eq(m.series[0].formatted_value, "67.11ms")
     }
     _ => fail("Expected MetricResults")
   }
@@ -261,7 +262,11 @@ test "evaluate TraceQL metrics: count_over_time, quantile_over_time, and histogr
   match @engine.eval(store, q_hist) {
     MetricResults(m) => {
       assert_eq(m.series.length(), 1)
-      assert_true(m.series[0].buckets.length() == 8)
+      assert_eq(m.series[0].buckets.length(), 2)
+      assert_eq(m.series[0].buckets[0].le_label, "0.067108864")
+      assert_eq(m.series[0].buckets[0].count, 1)
+      assert_eq(m.series[0].buckets[1].le_label, "0.536870912")
+      assert_eq(m.series[0].buckets[1].count, 1)
     }
     _ => fail("Expected MetricResults")
   }

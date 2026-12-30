@@ -374,7 +374,7 @@ pub fn Span::new(
     depth: 0,
     nested_set_left: 0,
     nested_set_right: 0,
-    nested_set_parent: -1,
+    nested_set_parent: 0,
   }
 }
 
@@ -425,9 +425,13 @@ pub fn Span::is_child_of(self : Span, other : Span) -> Bool {
 }
 
 ///|
-/// O(1) sibling check (distinct spans sharing the same parent; roots are siblings if multiple roots exist).
+/// O(1) sibling check (distinct rooted spans sharing the same `nestedSetParent`).
+/// Orphan spans (`nested_set_left == 0`) are not siblings of root spans or other orphans.
 pub fn Span::is_sibling_of(self : Span, other : Span) -> Bool {
-  self.index != other.index && self.parent_index == other.parent_index
+  self.nested_set_left > 0 &&
+  other.nested_set_left > 0 &&
+  self.index != other.index &&
+  self.nested_set_parent == other.nested_set_parent
 }
 
 ///|
@@ -485,7 +489,7 @@ pub fn Trace::from_spans(trace_id : String, raw_spans : Array[Span]) -> Trace {
       depth: 0,
       nested_set_left: 0,
       nested_set_right: 0,
-      nested_set_parent: -1,
+      nested_set_parent: 0,
     }
     match span_id_to_index.get(copy.span_id) {
       Some(existing_idx) => {
@@ -501,7 +505,9 @@ pub fn Trace::from_spans(trace_id : String, raw_spans : Array[Span]) -> Trace {
     }
   }
 
-  // Link parents and children
+  // Link parents and children.
+  // Only true root spans (empty parentSpanId) enter `roots` for Tempo 2.9.x nested-set indexing;
+  // orphan spans whose parentSpanId is absent from the trace keep nestedSetLeft/Right/Parent = 0.
   let roots : Array[Int32] = []
   let mut orphan_count = 0
   for i = 0; i < spans.length(); i = i + 1 {
@@ -512,10 +518,7 @@ pub fn Trace::from_spans(trace_id : String, raw_spans : Array[Span]) -> Trace {
           spans[i].parent_index = pidx
           spans[pidx].children.push(i)
         }
-        _ => {
-          orphan_count = orphan_count + 1
-          roots.push(i)
-        }
+        _ => orphan_count = orphan_count + 1
       }
     } else {
       roots.push(i)
@@ -571,19 +574,19 @@ pub fn Trace::from_spans(trace_id : String, raw_spans : Array[Span]) -> Trace {
       run_iter_dfs(roots[i])
     }
   }
-  // Visit any disconnected cycle nodes if present
+  // Assign nestedSetParent for rooted spans: parent's nestedSetLeft, or -1 for true roots.
+  // Unreached orphan/cycle spans retain nestedSetLeft = 0, nestedSetRight = 0, nestedSetParent = 0
+  // (matching Grafana Tempo v2.9.5).
   for i = 0; i < spans.length(); i = i + 1 {
-    if !visited[i] {
-      run_iter_dfs(i)
-    }
-  }
-  // Assign nestedSetParent: parent's nestedSetLeft, or -1 for root spans (Tempo 2.9.x convention)
-  for i = 0; i < spans.length(); i = i + 1 {
-    let pidx = spans[i].parent_index
-    if pidx >= 0 && pidx < spans.length() {
-      spans[i].nested_set_parent = spans[pidx].nested_set_left
+    if visited[i] {
+      let pidx = spans[i].parent_index
+      if pidx >= 0 && pidx < spans.length() && visited[pidx] {
+        spans[i].nested_set_parent = spans[pidx].nested_set_left
+      } else {
+        spans[i].nested_set_parent = -1
+      }
     } else {
-      spans[i].nested_set_parent = -1
+      spans[i].nested_set_parent = 0
     }
   }
 

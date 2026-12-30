@@ -70,6 +70,10 @@
           <span class="badge badge-warn" id="stale-badge" hidden data-i18n="staleBadge">Edited · press Run</span>
         </div>
         <div class="toolbar-actions">
+          <label class="checkbox-label" title="Reject MoonTraceQL extensions (parent, childCount, scalar pipelines, >7 group-by attrs) with E007">
+            <input type="checkbox" id="strict-tempo-toggle">
+            <span data-i18n="strictTempo">Strict Tempo v2.9.5</span>
+          </label>
           <span class="copy-wrap">
             <button type="button" class="btn btn-secondary" id="btn-share" data-i18n="btnShare">Share URL</button>
             <span class="copy-tip" id="share-tip" role="status"></span>
@@ -84,7 +88,7 @@
       <div class="editor-group">
         <label for="query-input" class="field-label" data-i18n="queryLabel">TraceQL Expression</label>
         <p id="query-hint" class="field-hint" data-i18n="queryHint">
-          Press Ctrl/Cmd + Enter to execute. Tempo 2.9.x TraceQL v2 support: 20 Tempo 2.9 intrinsics + 2 extensions (parent, childCount), 6 attribute scopes, arrayValue matching, 15 structural operators, spanset &amp;&amp;/||/by/coalesce pipelines, compare/topk/bottomk metrics, and with(...) hints.
+          Press Ctrl/Cmd + Enter to execute. Full Grafana Tempo v2.9.5 TraceQL compatibility: 20 intrinsics, 6 attribute scopes, unquoted slash/operator keys, (?s) regex, 15 structural operators, spanset &amp;&amp;/||/by/coalesce pipelines, Log2 metrics in seconds, compare/topk/bottomk, and with(...) hints. Toggle Strict Tempo v2.9.5 to reject optional extensions (parent, childCount, scalar pipelines) with E007.
         </p>
         <textarea
           id="query-input"

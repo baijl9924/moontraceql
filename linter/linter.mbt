@@ -256,7 +256,43 @@ fn lint_attr(
   attr : @ast.AttributeRef,
   span : @lexer.SourceSpan,
   diags : Array[Diagnostic],
+  strict_tempo : Bool,
 ) -> Unit {
+  if strict_tempo {
+    match attr {
+      IntrinsicRef(Parent) =>
+        diags.push({
+          severity: Error,
+          code: "E007",
+          message: "Intrinsic `parent` is a MoonTraceQL extension not enabled in Grafana Tempo v2.9.5 strict mode",
+          span,
+          suggestion: Some(
+            "Use `span:parentID` or `nestedSetParent` for Tempo v2.9.5 compatibility",
+          ),
+        })
+      IntrinsicRef(ChildCount) =>
+        diags.push({
+          severity: Error,
+          code: "E007",
+          message: "Intrinsic `childCount` is a MoonTraceQL extension not enabled in Grafana Tempo v2.9.5 strict mode",
+          span,
+          suggestion: Some(
+            "Use structural operators with `| count()` for Tempo v2.9.5 compatibility",
+          ),
+        })
+      ParentIntrinsic(_) | ParentScopedAttr(_, _) =>
+        diags.push({
+          severity: Error,
+          code: "E007",
+          message: "Parent attribute reference `\{@ast.format_attr_ref(attr)}` is a MoonTraceQL extension not enabled in Grafana Tempo v2.9.5 strict mode",
+          span,
+          suggestion: Some(
+            "Use direct child operator `{ ... } > { ... }` for Tempo v2.9.5 compatibility",
+          ),
+        })
+      _ => ()
+    }
+  }
   match attr {
     ScopedAttr(Unscoped, key) => {
       let suggested = suggest_scope_for_unscoped(key)
@@ -289,13 +325,14 @@ fn lint_field_expr(
   expr : @ast.FieldExpr,
   span : @lexer.SourceSpan,
   diags : Array[Diagnostic],
+  strict_tempo : Bool,
 ) -> Unit {
   match expr {
     Empty => ()
     Literal(_) => ()
-    Attr(a) => lint_attr(a, span, diags)
+    Attr(a) => lint_attr(a, span, diags, strict_tempo)
     Unary(Not, inner) => {
-      lint_field_expr(inner, span, diags)
+      lint_field_expr(inner, span, diags, strict_tempo)
       let it = expr_type(inner)
       if !is_bool_type(it) {
         diags.push({
@@ -308,7 +345,7 @@ fn lint_field_expr(
       }
     }
     Unary(Neg, inner) => {
-      lint_field_expr(inner, span, diags)
+      lint_field_expr(inner, span, diags, strict_tempo)
       let it = expr_type(inner)
       if !is_numeric_type(it) {
         diags.push({
@@ -321,8 +358,8 @@ fn lint_field_expr(
       }
     }
     Binary(op, lhs, rhs) => {
-      lint_field_expr(lhs, span, diags)
-      lint_field_expr(rhs, span, diags)
+      lint_field_expr(lhs, span, diags, strict_tempo)
+      lint_field_expr(rhs, span, diags, strict_tempo)
 
       // Self-comparison check
       match (lhs, rhs) {
@@ -360,12 +397,14 @@ fn lint_field_expr(
                 diags.push({
                   severity: Warning,
                   code: "W004",
-                  message: "Regex `\"\{pat}\"` matches every non-nil single-line string",
+                  message: "Regex `\"\{pat}\"` matches every non-nil string",
                   span,
                   suggestion: Some("Use `!= nil` to check attribute existence"),
                 })
               } else {
-                let compiled = Ok(@regex.Regex::compile(pat)) catch {
+                let compiled = Ok(
+                  @regex.Regex::compile(pat, dot_matches_nl=true),
+                ) catch {
                   err => Err(Show::to_string(err))
                 }
                 match compiled {
@@ -426,6 +465,7 @@ fn lint_spanset_filter_root(
   span : @lexer.SourceSpan,
   diags : Array[Diagnostic],
   warn_empty : Bool,
+  strict_tempo : Bool,
 ) -> Unit {
   match field_expr {
     Empty =>
@@ -441,7 +481,7 @@ fn lint_spanset_filter_root(
         })
       }
     _ => {
-      lint_field_expr(field_expr, span, diags)
+      lint_field_expr(field_expr, span, diags, strict_tempo)
       let t = expr_type(field_expr)
       if !is_bool_type(t) {
         diags.push({
@@ -462,11 +502,12 @@ fn lint_aggregate_arg(
   expr_opt : @ast.FieldExpr?,
   span : @lexer.SourceSpan,
   diags : Array[Diagnostic],
+  strict_tempo : Bool,
 ) -> Unit {
   match (func, expr_opt) {
     (Count, _) => ()
     (_, Some(fe)) => {
-      lint_field_expr(fe, span, diags)
+      lint_field_expr(fe, span, diags, strict_tempo)
       let t = expr_type(fe)
       if !is_numeric_type(t) {
         diags.push({
@@ -496,18 +537,19 @@ fn lint_scalar_expr(
   expr : @ast.ScalarExpr,
   span : @lexer.SourceSpan,
   diags : Array[Diagnostic],
+  strict_tempo : Bool,
 ) -> Unit {
   match expr {
     ScalarLiteral(_) => ()
     AggregateExpr(func, expr_opt) =>
-      lint_aggregate_arg(func, expr_opt, span, diags)
+      lint_aggregate_arg(func, expr_opt, span, diags, strict_tempo)
     ScalarPipeline(stages, func, expr_opt, sp) => {
-      lint_pipeline_stages(stages, diags, allow_metrics=false)
-      lint_aggregate_arg(func, expr_opt, sp, diags)
+      lint_pipeline_stages(stages, diags, allow_metrics=false, strict_tempo~)
+      lint_aggregate_arg(func, expr_opt, sp, diags, strict_tempo)
     }
     ScalarBinary(op, lhs, rhs) => {
-      lint_scalar_expr(lhs, span, diags)
-      lint_scalar_expr(rhs, span, diags)
+      lint_scalar_expr(lhs, span, diags, strict_tempo)
+      lint_scalar_expr(rhs, span, diags, strict_tempo)
       let lt = scalar_expr_type(lhs)
       let rt = scalar_expr_type(rhs)
       if !types_compatible_for_op(op, lt, rt) {
@@ -536,16 +578,32 @@ fn count_descendant_depth(expr : @ast.SpansetExpr) -> Int32 {
 }
 
 ///|
-fn lint_spanset(expr : @ast.SpansetExpr, diags : Array[Diagnostic]) -> Unit {
+fn lint_spanset(
+  expr : @ast.SpansetExpr,
+  diags : Array[Diagnostic],
+  strict_tempo : Bool,
+) -> Unit {
   match expr {
     Selector(field_expr, span) =>
-      lint_spanset_filter_root(field_expr, span, diags, true)
+      lint_spanset_filter_root(field_expr, span, diags, true, strict_tempo)
     PipelineExpr(stages, _) =>
-      lint_pipeline_stages(stages, diags, allow_metrics=false)
+      lint_pipeline_stages(stages, diags, allow_metrics=false, strict_tempo~)
     BinarySpanset(_, lhs, rhs, _) => {
-      lint_spanset(lhs, diags)
-      lint_spanset(rhs, diags)
+      lint_spanset(lhs, diags, strict_tempo)
+      lint_spanset(rhs, diags, strict_tempo)
     }
+  }
+}
+
+///|
+fn is_tempo_strict_scalar_filter(
+  lhs : @ast.ScalarExpr,
+  rhs : @ast.ScalarExpr,
+) -> Bool {
+  match (lhs, rhs) {
+    (AggregateExpr(_, _), ScalarLiteral(_))
+    | (ScalarLiteral(_), AggregateExpr(_, _)) => true
+    _ => false
   }
 }
 
@@ -554,6 +612,7 @@ fn lint_pipeline_stages(
   stages : Array[@ast.PipelineStage],
   diags : Array[Diagnostic],
   allow_metrics~ : Bool,
+  strict_tempo~ : Bool,
 ) -> Unit {
   let mut saw_metrics = false
   let mut saw_compare = false
@@ -614,11 +673,11 @@ fn lint_pipeline_stages(
           })
         }
         match stage {
-          SpansetStage(expr, _) => lint_spanset(expr, diags)
+          SpansetStage(expr, _) => lint_spanset(expr, diags, strict_tempo)
           Select(attrs, span) => {
             let seen : Map[String, Bool] = Map([])
             for j = 0; j < attrs.length(); j = j + 1 {
-              lint_attr(attrs[j], span, diags)
+              lint_attr(attrs[j], span, diags, strict_tempo)
               let key = @ast.format_attr_ref(attrs[j])
               if seen.contains(key) {
                 diags.push({
@@ -635,7 +694,7 @@ fn lint_pipeline_stages(
           }
           Coalesce(_) => ()
           By(expr, span) => {
-            lint_field_expr(expr, span, diags)
+            lint_field_expr(expr, span, diags, strict_tempo)
             if !field_references_span(expr) {
               diags.push({
                 severity: Error,
@@ -647,8 +706,19 @@ fn lint_pipeline_stages(
             }
           }
           ScalarFilter(op, lhs, rhs, span) => {
-            lint_scalar_expr(lhs, span, diags)
-            lint_scalar_expr(rhs, span, diags)
+            lint_scalar_expr(lhs, span, diags, strict_tempo)
+            lint_scalar_expr(rhs, span, diags, strict_tempo)
+            if strict_tempo && !is_tempo_strict_scalar_filter(lhs, rhs) {
+              diags.push({
+                severity: Error,
+                code: "E007",
+                message: "Scalar filter `\{@ast.format_scalar_expr(lhs)} \{@ast.format_binary_op(op)} \{@ast.format_scalar_expr(rhs)}` uses scalar-to-scalar arithmetic/pipelines not enabled in Grafana Tempo v2.9.5 strict mode",
+                span,
+                suggestion: Some(
+                  "Compare a single aggregate against a numeric/duration literal",
+                ),
+              })
+            }
             let lt = scalar_expr_type(lhs)
             let rt = scalar_expr_type(rhs)
             if !types_compatible_for_op(op, lt, rt) {
@@ -669,6 +739,15 @@ fn lint_pipeline_stages(
                 message: "Metrics stages are not allowed inside nested spanset pipelines",
                 span,
                 suggestion: None,
+              })
+            }
+            if strict_tempo && group_by.length() > 7 {
+              diags.push({
+                severity: Error,
+                code: "E007",
+                message: "Metrics `by(...)` with \{group_by.length()} attributes exceeds Grafana Tempo v2.9.5 limit of 7",
+                span,
+                suggestion: Some("Group by at most 7 attributes"),
               })
             }
             saw_metrics = true
@@ -700,7 +779,9 @@ fn lint_pipeline_stages(
                 }
               Compare(filter_expr, top_n, start_ns, end_ns) => {
                 saw_compare = true
-                lint_spanset_filter_root(filter_expr, span, diags, false)
+                lint_spanset_filter_root(
+                  filter_expr, span, diags, false, strict_tempo,
+                )
                 if top_n <= 0 {
                   diags.push({
                     severity: Error,
@@ -726,7 +807,7 @@ fn lint_pipeline_stages(
             }
             match attr_opt {
               Some(attr) => {
-                lint_attr(attr, span, diags)
+                lint_attr(attr, span, diags, strict_tempo)
                 if !is_numeric_type(attr_type(attr)) {
                   diags.push({
                     severity: Error,
@@ -740,7 +821,7 @@ fn lint_pipeline_stages(
               None => ()
             }
             for j = 0; j < group_by.length(); j = j + 1 {
-              lint_attr(group_by[j], span, diags)
+              lint_attr(group_by[j], span, diags, strict_tempo)
             }
           }
           MetricsSecondStage(_, _, _) => ()
@@ -752,10 +833,16 @@ fn lint_pipeline_stages(
 
 ///|
 /// Runs static semantic checks and performance lints on a parsed TraceQL query.
-pub fn lint(query : @ast.Query) -> Array[Diagnostic] {
+/// Pass `strict_tempo=true` to also reject MoonTraceQL extensions (`parent`, `parent.*`,
+/// `childCount`, scalar-to-scalar arithmetic/pipelines, and `by(...)` > 7 attributes)
+/// for strict Grafana Tempo v2.9.5 validation parity.
+pub fn lint(
+  query : @ast.Query,
+  strict_tempo~ : Bool = false,
+) -> Array[Diagnostic] {
   let diags : Array[Diagnostic] = []
   if !query.has_implicit_root {
-    lint_spanset(query.spanset, diags)
+    lint_spanset(query.spanset, diags, strict_tempo)
     if count_descendant_depth(query.spanset) >= 2 {
       let sp = match query.spanset {
         Selector(_, s) | BinarySpanset(_, _, _, s) | PipelineExpr(_, s) => s
@@ -771,7 +858,7 @@ pub fn lint(query : @ast.Query) -> Array[Diagnostic] {
       })
     }
   }
-  lint_pipeline_stages(query.pipeline, diags, allow_metrics=true)
+  lint_pipeline_stages(query.pipeline, diags, allow_metrics=true, strict_tempo~)
   diags
 }
 

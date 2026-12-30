@@ -515,4 +515,65 @@ check("trace_links_json respects explicit strict/lenient mode isolation", () => 
   assert.match(strictReject.error, /strict OTLP requires/);
 });
 
+// 21. Full Grafana Tempo v2.9.5 parity: unquoted k8s slash keys, -2^2, nil!= chaining, (?s) regex, Log2 metrics in seconds, and strict_tempo E007
+check("Tempo v2.9.5 full parity: k8s slash keys, -2^2, (?s) regex, Log2 seconds metrics, and strict_tempo mode", () => {
+  const k8sPayload = JSON.stringify({
+    spans: [
+      {
+        traceId: "tk8s",
+        spanId: "s1",
+        name: "req",
+        startTimeUnixNano: 1000000000,
+        endTimeUnixNano: 1060000000,
+        status: { code: "STATUS_CODE_OK", message: "line1\nline2" },
+        resourceAttributes: { "service.name": "gw", "app.kubernetes.io/name": "edge-gw" },
+        attributes: { "a+1": 99, "1abc": 7, "a": 10 },
+      },
+      {
+        traceId: "tk8s",
+        spanId: "s2",
+        parentSpanId: "missing-parent",
+        name: "orphan",
+        startTimeUnixNano: 1000000000,
+        endTimeUnixNano: 1340000000,
+        status: "ok",
+        resourceAttributes: { "service.name": "gw" },
+      },
+    ],
+  });
+  for (const [q, expected] of [
+    ['{ resource.app.kubernetes.io/name = "edge-gw" }', ["s1"]],
+    ["{ .a+1 = 99 && span.1abc = 7 }", ["s1"]],
+    ["{ -2 ^ 2 = -4 && (-2) ^ 2 = 4 && 2 ^ -1 = 0.5 }", ["s1", "s2"]],
+    ["{ nil != .a = true }", ["s1"]],
+    ['{ statusMessage =~ "line1.*line2" }', ["s1"]],
+    ['{ statusMessage =~ "(?-s)line1.*line2" }', []],
+    ['{ statusMessage = "" && instrumentation:name = "" }', ["s2"]],
+    ["{ nestedSetLeft = 0 && nestedSetParent = 0 }", ["s2"]],
+    ["{} >> { nestedSetLeft = 0 }", []],
+  ]) {
+    const res = JSON.parse(eng.analyze_query_options_json(k8sPayload, q, false, true));
+    assert.equal(res.ok, true, `Expected ok for ${q}: ${res.error}`);
+    assert.equal(res.has_lint_errors, false, `Expected 0 lint errors in strict_tempo for ${q}`);
+    const ids = res.result.traces.flatMap((tr) => tr.matched_span_ids).sort();
+    assert.deepEqual(ids, expected, `Mismatch for ${q}`);
+  }
+
+  // Metrics duration reported in seconds and Log2 histogram buckets
+  const avg = JSON.parse(eng.analyze_query_options_json(k8sPayload, "{} | avg_over_time(duration)", false, true));
+  assert.equal(avg.ok, true);
+  assert.ok(Math.abs(avg.result.series[0].value - 0.2) < 1e-9);
+  const hist = JSON.parse(eng.analyze_query_options_json(k8sPayload, "{} | histogram_over_time(duration)", false, true));
+  assert.equal(hist.ok, true);
+  assert.equal(hist.result.series[0].buckets.length, 2);
+  assert.equal(hist.result.series[0].buckets[0].le, "0.067108864");
+  assert.equal(hist.result.series[0].buckets[1].le, "0.536870912");
+
+  // Strict Tempo v2.9.5 mode rejects MoonTraceQL extensions with E007
+  const extBlocked = JSON.parse(eng.analyze_query_options_json(ds, "{ childCount > 0 }", false, true));
+  assert.equal(extBlocked.ok, true);
+  assert.equal(extBlocked.has_lint_errors, true);
+  assert.ok(extBlocked.diagnostics.some((d) => d.code === "E007"));
+});
+
 console.log(`CONFORMANCE_ESM_PASS (${passed}/${passed} checks)`);

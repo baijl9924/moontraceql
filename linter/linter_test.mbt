@@ -80,11 +80,17 @@ test "linter catches E002 non-string regex, E005 post-metrics stage, H001 self-c
   )
   assert_eq(d4[0].code, "W003")
 
-  let d5 = @linter.lint(
-    @parser.parse("{ status = error } | count() > \"many\""),
-  )
+  let d5 = @linter.lint(@parser.parse("{ duration > \"slow\" }"))
   assert_true(@linter.has_errors(d5))
   assert_eq(d5[0].code, "E003")
+
+  let parsed_bad_scalar = try {
+    ignore(@parser.parse("{ status = error } | count() > \"many\""))
+    true
+  } catch {
+    _ => false
+  }
+  assert_eq(parsed_bad_scalar, false)
 }
 
 ///|
