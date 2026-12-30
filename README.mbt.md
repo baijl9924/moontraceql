@@ -1,6 +1,6 @@
-# MoonTraceQL (`baijl9924/moontraceql`, v0.2.0)
+# MoonTraceQL (`baijl9924/moontraceql`, v0.3.0)
 
-Pure-MoonBit OpenTelemetry TraceQL v2 query engine targeting Grafana Tempo 2.9.x (`v2.9.5`) semantics, with a static semantic validator/linter, canonical formatter, bounded RE2-compatible Thompson NFA regex engine, OTLP JSON/NDJSON store, critical-path analyzer, trace latency diff tool, and cross-target CLI. Zero external dependencies, compiling to WasmGC, Wasm, JavaScript, and Native.
+Pure-MoonBit OpenTelemetry TraceQL v2 query engine aligned with Grafana Tempo `v2.9.5` language semantics, with a static semantic validator and linter (`--strict-tempo`), canonical formatter, reusable `CompiledQuery` API, bounded RE2-compatible Thompson NFA regex engine, OTLP/Jaeger/Zipkin trace importers, cross-trace `span.links` lookup, critical-path analyzer, trace latency diff tool, and cross-target CLI. Zero external dependencies, compiling to WasmGC, Wasm, JavaScript, and Native.
 
 Live browser playground: https://baijl9924.github.io/moontraceql/
 
@@ -18,10 +18,10 @@ Run CLI commands from the repository:
 # Run the built-in 8-scenario showcase (microservices + AI Agent MCP traces)
 moon run cmd/main -- demo
 
-# Query an OpenTelemetry Collector NDJSON export
-moon run --target native cmd/cli -- query --file examples/collector_export.ndjson '{ resource.service.name = "api-gateway" } >> { span.db.system = "postgresql" && span:status = error } | count() = 1'
+# Query an OpenTelemetry Collector NDJSON export in strict Tempo v2.9.5 mode
+moon run --target native cmd/cli -- query --strict-tempo --file examples/collector_export.ndjson '{ resource.service.name = "api-gateway" } >> { span.db.system = "postgresql" && span:status = error } | count() = 1'
 
-# Two-stage TraceQL Metrics with topk and exemplars hint
+# Two-stage TraceQL Metrics with Tempo v2.9.5 Log2 quantiles, topk, and exemplars hint
 moon run --target native cmd/cli -- query --file examples/collector_export.ndjson '{} | count_over_time() by (resource.service.name) | topk(3) with (exemplars = true)'
 
 # Validate strict OTLP, Jaeger JSON, Zipkin v2, and cross-trace span links
@@ -29,9 +29,9 @@ moon run --target native cmd/cli -- stats --strict --file examples/otel_collecto
 moon run --target native cmd/cli -- links --strict --file examples/jaeger_trace.json
 moon run --target native cmd/cli -- query --strict --file examples/zipkin_v2_spans.json '{ span.peer.service = "redis-cache" && span:status = error }'
 
-# Static lint (exits non-zero on Error diagnostics) and canonical format
-moon run cmd/main -- lint '{ .service.name =~ ".*" } >> {} >> { duration > "slow" }'
-moon run cmd/main -- fmt '{ duration > 619999us && (2 ^ 3) ^ 2 = 64 }'
+# Static lint (exits non-zero on Error diagnostics, including E007 in strict Tempo mode) and format
+moon run cmd/main -- lint --strict-tempo '{ resource.app.kubernetes.io/name = "checkout-gw" }'
+moon run cmd/main -- fmt '{ duration > 619999us && -2 ^ 2 = -4 }'
 
 # Critical-path bottleneck summary and ASCII waterfall
 moon run cmd/main -- waterfall tr-checkout-502
@@ -41,16 +41,17 @@ moon run cmd/main -- waterfall tr-checkout-502
 
 ```mbt check
 ///|
-test "readme: query microservices and AI agent OTLP traces with TraceQL v2 semantics" {
+test "readme: query microservices and AI agent OTLP traces with Tempo v2.9.5 semantics" {
   // 1. Parse an OpenTelemetry OTLP/JSON payload into an indexed TraceStore
   let store = @moontraceql.parse_otlp_json(@moontraceql.sample_otlp_dataset())
   assert_eq(store.trace_count(), 3)
 
-  // 2. Standard >> returns matching RHS spans only (`db-01`), so count() = 1 holds
-  let res = @moontraceql.execute(
-    store, "{ resource.service.name = \"api-gateway\" } >> { span.db.system = \"postgresql\" && span:status = error } | count() = 1 | select(resource.service.name, name, span:duration)",
+  // 2. Compile once with strict Tempo v2.9.5 validation and reuse across queries
+  let compiled = @moontraceql.compile_query(
+    "{ resource.service.name = \"api-gateway\" } >> { span.db.system = \"postgresql\" && span:status = error } | count() = 1 | select(resource.service.name, name, span:duration)",
+    strict_tempo=true,
   )
-  match res {
+  match @moontraceql.execute_compiled(store, compiled) {
     TraceResults(traces) => {
       assert_eq(traces.length(), 1)
       assert_eq(traces[0].trace_id, "tr-checkout-502")
@@ -80,13 +81,16 @@ test "readme: query microservices and AI agent OTLP traces with TraceQL v2 seman
     _ => fail("expected unified spanset logical result")
   }
 
-  // 4. Missing attributes return false under !=
-  match @moontraceql.execute(store, "{ span.db.system != \"postgresql\" }") {
+  // 4. Tempo v2.9.5 precedence (-2 ^ 2 = -4) and missing attribute != returning false
+  match
+    @moontraceql.execute(
+      store, "{ -2 ^ 2 = -4 && span.db.system != \"postgresql\" }",
+    ) {
     TraceResults(traces) => assert_eq(traces.length(), 0)
     _ => fail("expected 0 matches for missing attribute !=")
   }
 
-  // 5. Two-stage TraceQL Metrics with multi-quantile, topk, compare, and with(...) hints
+  // 5. Two-stage TraceQL Metrics with Tempo v2.9.5 Log2 quantiles (seconds), topk, and exemplars
   let metrics = @moontraceql.execute(
     store, "{} | quantile_over_time(span:duration, 0.5, 0.95) by (resource.service.name)",
   )
@@ -105,15 +109,20 @@ test "readme: query microservices and AI agent OTLP traces with TraceQL v2 seman
     _ => fail("expected topk(2) with exemplars")
   }
 
-  // 6. Canonical formatting (preserving exact durations and float literals) and static lint
+  // 6. Canonical formatting and strict Tempo v2.9.5 static linting (E007 on extensions)
   let formatted = @moontraceql.format_query(
-    "{ duration > 619999us && (2 ^ 3) ^ 2 = 64 }",
+    "{ duration > 619999us && -2 ^ 2 = -4 && (2 ^ 3) ^ 2 = 64 }",
   )
-  assert_eq(formatted, "{ duration > 619999us && (2 ^ 3) ^ 2 = 64 }")
-  let diags = @moontraceql.lint_query("{ .service.name =~ \".*\" }")
-  assert_eq(diags.length(), 2)
+  assert_eq(
+    formatted, "{ duration > 619999us && -2 ^ 2 = -4 && (2 ^ 3) ^ 2 = 64 }",
+  )
+  let strict_diags = @moontraceql.lint_query(
+    "{ childCount > 0 }",
+    strict_tempo=true,
+  )
+  assert_eq(strict_diags[0].code, "E007")
 
-  // 7. Time-bucketed range metrics (2s step with Auto vs Null empty-bucket policy)
+  // 7. Time-bucketed range metrics (2s step) and two-trace latency diff
   let ext = @moontraceql.parse_otlp_auto(
     @moontraceql.extended_otlp_ndjson_dataset(),
   )
@@ -149,6 +158,6 @@ test "readme: query microservices and AI agent OTLP traces with TraceQL v2 seman
 }
 ```
 
-## Conformance, Known Differences & Benchmarks
+## Conformance, Benchmarks, and Releases
 
-See [README.md](./README.md) for the compatibility matrix, intentional extensions, license attribution, and [BENCHMARKS.md](./BENCHMARKS.md) for reproducible performance measurements.
+See [CONFORMANCE.md](./CONFORMANCE.md) for the Grafana Tempo `v2.9.5` clause-by-clause conformance report and differential audit ledger, [BENCHMARKS.md](./BENCHMARKS.md) for release measurements, [CHANGELOG.md](./CHANGELOG.md) for release notes, and [THIRD_PARTY_NOTICES.md](./THIRD_PARTY_NOTICES.md) for license provenance.
