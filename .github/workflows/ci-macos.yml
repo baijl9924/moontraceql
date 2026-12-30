@@ -11,8 +11,8 @@ concurrency:
 
 jobs:
   check-macos:
-    name: MoonBit Check & Multi-Target Test (macos-15)
-    runs-on: macos-15
+    name: MoonBit Check & Multi-Target Test (macos-latest)
+    runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
 
