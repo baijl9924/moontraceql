@@ -16,13 +16,25 @@ pub fn eval(@model.TraceStore, @ast.Query) -> EvalOutput raise EvalError
 
 pub fn eval_range_metrics(@model.TraceStore, @ast.Query, step_ns~ : Int64, start_ns? : Int64?, end_ns? : Int64?, empty_policy? : EmptyBucketPolicy) -> RangeMetricsResult raise EvalError
 
+pub fn lookup_linked_traces(@model.TraceStore, String) -> Array[String]
+
+pub fn render_all_links(Array[ResolvedSpanLink]) -> String
+
 pub fn render_trace_diff(TraceDiffReport) -> String
 
+pub fn render_trace_links(TraceLinksReport) -> String
+
 pub fn render_waterfall(@model.Trace, matched_span_ids? : Array[String], highlight_critical_path? : Bool, bar_width? : Int32) -> String
+
+pub fn resolve_all_links(@model.TraceStore) -> Array[ResolvedSpanLink]
 
 pub fn resolve_attr(@model.Trace, @model.Span, @ast.AttributeRef) -> @model.AttrValue
 
 pub fn resolve_intrinsic(@model.Trace, @model.Span, @ast.Intrinsic) -> @model.AttrValue
+
+pub fn resolve_span_link(@model.TraceStore, @model.Span, @model.SpanLink) -> ResolvedSpanLink
+
+pub fn resolve_trace_links(@model.TraceStore, String) -> TraceLinksReport?
 
 // Errors
 #derive(Eq, @debug.Debug)
@@ -166,6 +178,22 @@ pub(all) struct RangeMetricsResult {
 }
 
 #derive(Eq, @debug.Debug)
+pub(all) struct ResolvedSpanLink {
+  source_trace_id : String
+  source_span_id : String
+  source_service_name : String
+  source_span_name : String
+  target_trace_id : String
+  target_span_id : String
+  resolved : Bool
+  target_service_name : String?
+  target_span_name : String?
+  target_status : @model.SpanStatus?
+  target_duration_ns : Int64?
+  attributes : Map[String, @model.AttrValue]
+}
+
+#derive(Eq, @debug.Debug)
 pub(all) struct SelectedRow {
   trace_id : String
   span_id : String
@@ -207,6 +235,16 @@ pub(all) struct TraceDiffReport {
   candidate_error_count : Int32
   service_deltas : Array[ServiceDelta]
   operation_deltas : Array[OperationDelta]
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct TraceLinksReport {
+  trace_id : String
+  outgoing : Array[ResolvedSpanLink]
+  incoming : Array[ResolvedSpanLink]
+  resolved_outgoing_count : Int32
+  unresolved_outgoing_count : Int32
+  incoming_count : Int32
 }
 
 // Type aliases

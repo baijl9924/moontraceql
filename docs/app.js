@@ -14,6 +14,9 @@ const I18N = {
     kpiLatency: "Eval / Total",
     queryHeading: "TraceQL v2 Query & Presets",
     staleBadge: "Edited · press Run",
+    btnShare: "Share URL",
+    copied: "Copied",
+    copyFailed: "Copy failed",
     btnFormat: "Format",
     btnRun: "Run Query",
     btnOpenWaterfall: "Open Waterfall",
@@ -23,7 +26,7 @@ const I18N = {
     tabResults: "Results & Linter",
     tabWaterfall: "Waterfall & Critical Path",
     tabDiff: "Trace Latency Diff",
-    tabData: "OTLP Data & NFA Lab",
+    tabData: "Trace Data & NFA Lab",
     lintHeading: "Static Linter Diagnostics",
     outputHeading: "Query Output",
     selectTrace: "Inspect Trace",
@@ -31,6 +34,11 @@ const I18N = {
     legendMatch: "Query matched",
     legendErr: "Error span",
     cpHeading: "Critical-Path Bottleneck Breakdown",
+    crossLinksHeading: "Cross-Trace Span Links",
+    linkOutgoing: "Outgoing",
+    linkIncoming: "Incoming",
+    linkExternal: "External (not loaded)",
+    linkJumpPrefix: "Jump -> ",
     timelineHeading: "Interactive Span Timeline",
     timelineHint:
       "Select any span row to inspect its OpenTelemetry attributes, events, links, and Euler-tour coordinates.",
@@ -40,12 +48,14 @@ const I18N = {
     diffPresetCheckout: "Checkout 200 vs 502",
     diffPresetAgent: "Agent Fast vs High-Fanout",
     btnCompare: "Compare",
-    dataHeading: "Custom OTLP JSON / Collector NDJSON",
+    dataHeading: "Custom OTLP / Jaeger / Zipkin Trace Data",
     btnUpload: "Upload File",
-    btnReset: "Reset Sample",
+    btnSampleOtlp: "OTLP NDJSON",
+    btnSampleJaeger: "Jaeger JSON",
+    btnSampleZipkin: "Zipkin v2",
     otlpHint:
-      "Paste any OpenTelemetry OTLP/JSON (resourceSpans), simplified spans JSON, batch array, or multi-line Collector NDJSON. Everything stays local in your browser.",
-    strictIds: "Strict OTLP IDs (32/16 hex)",
+      "Auto-detects OpenTelemetry OTLP/JSON (resourceSpans, flat spans, batch arrays, Collector NDJSON), Jaeger JSON (data[]), and Zipkin v2 JSON span arrays. Everything stays local in your browser.",
+    strictIds: "Strict 32/16-hex IDs",
     btnApplyData: "Parse & Re-Index Store",
     redosHeading: "Thompson NFA Regex Scaling Lab",
     redosBadge: "Bounded NFA",
@@ -98,6 +108,9 @@ const I18N = {
     kpiLatency: "求值 / 总耗时",
     queryHeading: "TraceQL v2 查询与预设场景",
     staleBadge: "已修改 · 点击运行",
+    btnShare: "分享链接",
+    copied: "已复制",
+    copyFailed: "复制失败",
     btnFormat: "规范格式化",
     btnRun: "运行查询",
     btnOpenWaterfall: "定位到瀑布图",
@@ -107,7 +120,7 @@ const I18N = {
     tabResults: "查询结果与静态检查",
     tabWaterfall: "瀑布图与关键路径",
     tabDiff: "双链路延迟 Diff",
-    tabData: "OTLP 数据与 NFA 实验",
+    tabData: "链路数据与 NFA 实验",
     lintHeading: "静态语义与性能 Linter 诊断",
     outputHeading: "查询执行输出",
     selectTrace: "选择要诊断的链路",
@@ -115,6 +128,11 @@ const I18N = {
     legendMatch: "查询命中",
     legendErr: "异常 Span",
     cpHeading: "关键路径服务瓶颈占比（基于父子区间推断）",
+    crossLinksHeading: "跨链路 Span Links 跳转",
+    linkOutgoing: "出向链接",
+    linkIncoming: "入向链接",
+    linkExternal: "外部未加载",
+    linkJumpPrefix: "跳转 -> ",
     timelineHeading: "交互式 Span 瀑布时间轴",
     timelineHint: "点击任意 Span 行查看完整 OpenTelemetry 属性、事件、链接与欧拉序树坐标。",
     inspectorHeading: "Span 属性检视器",
@@ -123,12 +141,14 @@ const I18N = {
     diffPresetCheckout: "结账 200 vs 502",
     diffPresetAgent: "Agent 正常 vs 高频调用",
     btnCompare: "执行 Diff 对比",
-    dataHeading: "自定义 OTLP JSON / Collector NDJSON",
+    dataHeading: "自定义 OTLP / Jaeger / Zipkin 链路数据",
     btnUpload: "上传本地文件",
-    btnReset: "恢复默认样例",
+    btnSampleOtlp: "OTLP NDJSON",
+    btnSampleJaeger: "Jaeger JSON",
+    btnSampleZipkin: "Zipkin v2",
     otlpHint:
-      "粘贴或上传标准 OTLP/JSON、多行 Collector NDJSON 或简化 spans JSON，100% 在本地浏览器内解析建索引。",
-    strictIds: "严格 OTLP ID 校验（32/16 位十六进制）",
+      "自动识别 OpenTelemetry OTLP JSON/NDJSON、Jaeger Query JSON (data[]) 与 Zipkin v2 Span 数组，100% 在本地浏览器内解析建索引。",
+    strictIds: "严格 32/16 位十六进制 ID 校验",
     btnApplyData: "重新解析并建索引",
     redosHeading: "Thompson NFA 正则线性扩展实测",
     redosBadge: "有界 NFA",
@@ -246,18 +266,24 @@ const state = {
   lang: "en",
   theme: "auto",
   otlpText: "",
+  datasetKind: "otlp",
   strictOtlp: false,
   metricStep: "",
   emptyPolicy: "auto",
   activePreset: "agent-guardrail",
+  activeTab: "tab-results",
   matchedIdsByTrace: {},
   waterfallCache: {},
+  activeTraceLinks: null,
   selectedTraceId: "tr-agent-guardrail",
   selectedSpanId: null,
   redosRows: [],
   lastExecutedQuery: "",
   lastAnalysis: null,
 };
+
+const copyTimers = new WeakMap();
+let lastCopyAnnouncement = "";
 
 function t(key) {
   return I18N[state.lang][key];
@@ -1067,17 +1093,149 @@ function renderSpanInspector(span) {
 
   if (span.links && span.links.length > 0) {
     body.appendChild(el("strong", { textContent: `Links (${span.links.length})` }));
+    const linkBox = el("div", { className: "inspector-link-list" });
+    const outgoing = (state.activeTraceLinks && state.activeTraceLinks.outgoing) || [];
     for (const lk of span.links) {
       const attrs = Object.entries(lk.attributes || {})
         .map(([k, v]) => `${k}=${formatAttr(v)}`)
         .join(", ");
-      body.appendChild(
-        el("p", {
-          className: "field-hint mono",
-          textContent: `${lk.trace_id}:${lk.span_id}${attrs ? ` (${attrs})` : ""}`,
+      const resolvedItem = outgoing.find(
+        (item) =>
+          item.source_span_id === span.span_id &&
+          item.target_trace_id === lk.trace_id &&
+          item.target_span_id === lk.span_id,
+      );
+      if (resolvedItem && resolvedItem.resolved) {
+        const jumpBtn = el("button", {
+          type: "button",
+          className: "link-jump-btn",
+        }, [
+          el("span", {
+            className: "mono",
+            textContent: `${t("linkJumpPrefix")}${resolvedItem.target_trace_id}:${resolvedItem.target_span_id}`,
+          }),
+          el("span", {
+            className: `badge ${resolvedItem.target_status === "error" ? "badge-err" : "badge-ok"}`,
+            textContent: `${resolvedItem.target_service_name || "unknown"}:${resolvedItem.target_span_name || ""} (${resolvedItem.target_duration_formatted || "0s"})`,
+          }),
+        ]);
+        jumpBtn.addEventListener("click", () => {
+          jumpToLinkedSpan(resolvedItem.target_trace_id, resolvedItem.target_span_id);
+        });
+        linkBox.appendChild(jumpBtn);
+      } else {
+        linkBox.appendChild(
+          el("div", { className: "link-external-row" }, [
+            el("span", {
+              className: "mono",
+              textContent: `${lk.trace_id}:${lk.span_id}${attrs ? ` (${attrs})` : ""}`,
+            }),
+            el("span", { className: "badge badge-neutral", textContent: t("linkExternal") }),
+          ]),
+        );
+      }
+    }
+    body.appendChild(linkBox);
+  }
+}
+
+function jumpToLinkedSpan(traceId, spanId) {
+  if (!traceId) return;
+  state.selectedTraceId = traceId;
+  state.selectedSpanId = spanId || null;
+  const wfSel = document.getElementById("waterfall-trace-select");
+  if ([...wfSel.options].some((o) => o.value === traceId)) {
+    wfSel.value = traceId;
+  }
+  activateTab("tab-waterfall");
+  announce(`Jumped to linked trace ${traceId}${spanId ? ` span ${spanId}` : ""}.`);
+}
+
+function renderCrossTraceLinks(traceId) {
+  const section = document.getElementById("cross-links-section");
+  const list = document.getElementById("cross-links-list");
+  clearNode(list);
+  state.activeTraceLinks = null;
+  if (!traceId) {
+    section.hidden = true;
+    return;
+  }
+  const resp = JSON.parse(
+    engine.trace_links_with_mode_json(state.otlpText, traceId, state.strictOtlp),
+  );
+  if (!resp.ok || !resp.links) {
+    section.hidden = true;
+    return;
+  }
+  const report = resp.links;
+  state.activeTraceLinks = report;
+  const total = (report.outgoing || []).length + (report.incoming || []).length;
+  if (total === 0) {
+    section.hidden = true;
+    return;
+  }
+  section.hidden = false;
+
+  const formatAttrs = (attrs) =>
+    Object.entries(attrs || {})
+      .map(([k, v]) => `${k}=${typeof v === "object" && v !== null ? JSON.stringify(v) : String(v)}`)
+      .join(", ");
+
+  for (const item of report.outgoing || []) {
+    const attrs = formatAttrs(item.attributes);
+    if (item.resolved) {
+      const btn = el("button", { type: "button", className: "link-jump-btn", "data-link-target-trace": item.target_trace_id, "data-link-target-span": item.target_span_id }, [
+        el("span", {}, [
+          el("span", { className: "badge badge-neutral", textContent: t("linkOutgoing") }),
+          el("span", {
+            className: "mono",
+            textContent: ` ${item.source_span_id} -> ${item.target_trace_id}:${item.target_span_id}${attrs ? ` (${attrs})` : ""}`,
+          }),
+        ]),
+        el("span", {
+          className: `badge ${item.target_status === "error" ? "badge-err" : "badge-ok"}`,
+          textContent: `${item.target_service_name || "unknown"}:${item.target_span_name || ""} (${item.target_duration_formatted || "0s"})`,
         }),
+      ]);
+      btn.addEventListener("click", () => {
+        jumpToLinkedSpan(item.target_trace_id, item.target_span_id);
+      });
+      list.appendChild(btn);
+    } else {
+      list.appendChild(
+        el("div", { className: "link-external-row" }, [
+          el("span", {}, [
+            el("span", { className: "badge badge-neutral", textContent: t("linkOutgoing") }),
+            el("span", {
+              className: "mono",
+              textContent: ` ${item.source_span_id} -> ${item.target_trace_id}:${item.target_span_id}${attrs ? ` (${attrs})` : ""}`,
+            }),
+          ]),
+          el("span", { className: "badge badge-warn", textContent: t("linkExternal") }),
+        ]),
       );
     }
+  }
+
+  for (const item of report.incoming || []) {
+    const attrs = formatAttrs(item.attributes);
+    const btn = el("button", { type: "button", className: "link-jump-btn", "data-link-target-trace": item.source_trace_id, "data-link-target-span": item.source_span_id }, [
+      el("span", {}, [
+        el("span", { className: "badge badge-crit", textContent: t("linkIncoming") }),
+        el("span", {
+          className: "mono",
+          textContent: ` ${item.source_trace_id}:${item.source_span_id} -> ${item.target_span_id || traceId}${attrs ? ` (${attrs})` : ""}`,
+        }),
+      ]),
+      el("span", {
+        className: "badge badge-neutral",
+        textContent: `${item.source_service_name}:${item.source_span_name}`,
+      }),
+    ]);
+    btn.addEventListener("click", () => {
+      jumpToLinkedSpan(item.source_trace_id, item.source_span_id);
+    });
+    list.appendChild(btn);
   }
 }
 
@@ -1109,10 +1267,14 @@ function renderWaterfallForTrace(traceId) {
 
   if (!wf) {
     qualityBox.hidden = true;
+    document.getElementById("cross-links-section").hidden = true;
+    state.activeTraceLinks = null;
     cpBox.appendChild(el("div", { className: "empty-state", textContent: "Trace not found." }));
     renderSpanInspector(null);
     return;
   }
+
+  renderCrossTraceLinks(traceId);
 
   const notes = [...(wf.critical_path.data_quality_notes || [])];
   if (wf.critical_path.unattributed_duration_ns > 0) {
@@ -1475,6 +1637,7 @@ function runCurrentQuery() {
 }
 
 function activateTab(tabId) {
+  state.activeTab = tabId;
   const tabs = [...document.querySelectorAll('[role="tab"]')];
   for (const tab of tabs) {
     const selected = tab.id === tabId;
@@ -1492,6 +1655,167 @@ function activateTab(tabId) {
   } else if (tabId === "tab-data" && state.redosRows.length === 0) {
     runRedosSweep();
   }
+}
+
+function buildShareUrl() {
+  const params = new URLSearchParams();
+  const q = document.getElementById("query-input").value.trim();
+  if (q) params.set("q", q);
+  if (state.datasetKind && state.datasetKind !== "otlp" && state.datasetKind !== "custom") {
+    params.set("ds", state.datasetKind);
+  }
+  if (state.metricStep) params.set("step", state.metricStep);
+  if (state.metricStep && state.emptyPolicy && state.emptyPolicy !== "auto") {
+    params.set("empty", state.emptyPolicy);
+  }
+  if (state.selectedTraceId) params.set("trace", state.selectedTraceId);
+  if (state.activeTab && state.activeTab !== "tab-results") {
+    params.set("tab", state.activeTab.replace(/^tab-/, ""));
+  }
+  const url = new URL(window.location.href);
+  url.hash = params.toString();
+  return url.toString();
+}
+
+function legacyCopyText(text) {
+  const previousFocus = document.activeElement;
+  const field = Object.assign(document.createElement("textarea"), { value: text });
+  field.setAttribute("readonly", "");
+  field.style.cssText = "position:fixed;inset-block-start:0;opacity:0";
+  document.body.append(field);
+  field.select();
+  try {
+    return document.execCommand("copy");
+  } finally {
+    field.remove();
+    if (previousFocus && typeof previousFocus.focus === "function") {
+      previousFocus.focus({ preventScroll: true });
+    }
+  }
+}
+
+function reportCopyFeedback(button, ok) {
+  const tip = button.nextElementSibling;
+  clearTimeout(copyTimers.get(button));
+  button.removeAttribute("data-copied");
+  button.removeAttribute("data-failed");
+  let message = ok ? t("copied") : t("copyFailed");
+  if (message === lastCopyAnnouncement) {
+    message += "\u00A0";
+  }
+  lastCopyAnnouncement = message;
+  tip.textContent = "";
+  void button.offsetWidth;
+  button.setAttribute(ok ? "data-copied" : "data-failed", "");
+  requestAnimationFrame(() => {
+    tip.textContent = message;
+  });
+  copyTimers.set(
+    button,
+    setTimeout(() => {
+      button.removeAttribute("data-copied");
+      button.removeAttribute("data-failed");
+      tip.textContent = "";
+    }, 2000),
+  );
+}
+
+async function shareCurrentState(button) {
+  const shareUrl = buildShareUrl();
+  try {
+    history.replaceState(null, "", shareUrl);
+  } catch {
+    window.location.hash = new URL(shareUrl).hash;
+  }
+  try {
+    if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+      await navigator.clipboard.writeText(shareUrl);
+    } else if (!legacyCopyText(shareUrl)) {
+      throw new Error("Copy failed");
+    }
+    reportCopyFeedback(button, true);
+  } catch {
+    if (legacyCopyText(shareUrl)) {
+      reportCopyFeedback(button, true);
+    } else {
+      reportCopyFeedback(button, false);
+    }
+  }
+}
+
+function loadSampleByKind(kind, customQuery = null, strict = false) {
+  let payload = engine.sample_dataset();
+  let defaultQuery = (PRESETS.find((p) => p.id === "agent-guardrail") || PRESETS[0]).query;
+  if (kind === "jaeger") {
+    payload = engine.sample_jaeger_dataset();
+    defaultQuery = "{ span:status = error } | select(resource.service.name, name, span:duration, statusMessage)";
+  } else if (kind === "zipkin") {
+    payload = engine.sample_zipkin_dataset();
+    defaultQuery = "{ span:status = error } | select(resource.service.name, name, span.peer.service, span:duration, statusMessage)";
+  }
+  state.datasetKind = kind;
+  document.getElementById("otlp-textarea").value = payload;
+  document.getElementById("strict-otlp-toggle").checked = strict;
+  loadStoreFromText(payload, strict);
+  const nextQuery = customQuery !== null ? customQuery : defaultQuery;
+  document.getElementById("query-input").value = nextQuery;
+  const matchedPreset = PRESETS.find((p) => p.query === nextQuery);
+  state.activePreset = matchedPreset ? matchedPreset.id : "";
+  updatePresetPressedState();
+}
+
+function hydrateFromHash() {
+  const rawHash = window.location.hash ? window.location.hash.replace(/^#/, "") : "";
+  if (!rawHash) return false;
+  const params = new URLSearchParams(rawHash);
+  const ds = params.get("ds");
+  const q = params.get("q");
+  const step = params.get("step");
+  const empty = params.get("empty");
+  const trace = params.get("trace");
+  const tab = params.get("tab");
+
+  if (!ds && !q && !step && !empty && !trace && !tab) return false;
+
+  if (ds === "jaeger" || ds === "zipkin" || ds === "otlp") {
+    loadSampleByKind(ds, q, ds === "jaeger" || ds === "zipkin");
+  } else if (q) {
+    document.getElementById("query-input").value = q;
+    const matchedPreset = PRESETS.find((p) => p.query === q);
+    state.activePreset = matchedPreset ? matchedPreset.id : "";
+    updatePresetPressedState();
+  }
+
+  if (step !== null) {
+    const allowedSteps = ["", "1s", "2s", "5s"];
+    state.metricStep = allowedSteps.includes(step) ? step : "";
+  }
+  if (empty !== null) {
+    const allowedEmpty = ["auto", "null", "zero"];
+    state.emptyPolicy = allowedEmpty.includes(empty) ? empty : "auto";
+  }
+  syncRangeControlsUI();
+  runCurrentQuery();
+
+  if (trace) {
+    const wfSel = document.getElementById("waterfall-trace-select");
+    if ([...wfSel.options].some((o) => o.value === trace)) {
+      state.selectedTraceId = trace;
+      wfSel.value = trace;
+      renderWaterfallForTrace(trace);
+    }
+  }
+
+  const tabMap = {
+    results: "tab-results",
+    waterfall: "tab-waterfall",
+    diff: "tab-diff",
+    data: "tab-data",
+  };
+  if (tab && tabMap[tab]) {
+    activateTab(tabMap[tab]);
+  }
+  return true;
 }
 
 function wireTabs() {
@@ -1526,7 +1850,17 @@ function init() {
 
   applyLanguage();
   applyTheme("auto");
-  runCurrentQuery();
+  if (!hydrateFromHash()) {
+    runCurrentQuery();
+  }
+
+  window.addEventListener("hashchange", () => {
+    hydrateFromHash();
+  });
+
+  document.getElementById("btn-share").addEventListener("click", (ev) => {
+    shareCurrentState(ev.currentTarget);
+  });
 
   document.getElementById("btn-run").addEventListener("click", runCurrentQuery);
   document.getElementById("metric-step-select").addEventListener("change", (ev) => {
@@ -1602,19 +1936,32 @@ function init() {
     const raw = document.getElementById("otlp-textarea").value;
     const strict = document.getElementById("strict-otlp-toggle").checked;
     if (loadStoreFromText(raw, strict)) {
+      state.datasetKind = "custom";
       runCurrentQuery();
       runDiff();
-      announce("Custom OTLP store indexed.");
+      announce("Custom trace store indexed.");
     }
   });
 
   document.getElementById("btn-reset-data").addEventListener("click", () => {
-    const fresh = engine.sample_dataset();
-    document.getElementById("otlp-textarea").value = fresh;
-    document.getElementById("strict-otlp-toggle").checked = false;
-    loadStoreFromText(fresh, false);
+    loadSampleByKind("otlp", null, false);
     runCurrentQuery();
     runDiff();
+    announce("Loaded default OTLP NDJSON sample.");
+  });
+
+  document.getElementById("btn-sample-jaeger").addEventListener("click", () => {
+    loadSampleByKind("jaeger", null, true);
+    runCurrentQuery();
+    runDiff();
+    announce("Loaded Jaeger JSON sample with cross-trace FOLLOWS_FROM link.");
+  });
+
+  document.getElementById("btn-sample-zipkin").addEventListener("click", () => {
+    loadSampleByKind("zipkin", null, true);
+    runCurrentQuery();
+    runDiff();
+    announce("Loaded Zipkin v2 JSON span array sample.");
   });
 
   document.getElementById("otlp-file-input").addEventListener("change", async (ev) => {
@@ -1624,6 +1971,7 @@ function init() {
     document.getElementById("otlp-textarea").value = text;
     const strict = document.getElementById("strict-otlp-toggle").checked;
     if (loadStoreFromText(text, strict)) {
+      state.datasetKind = "custom";
       runCurrentQuery();
       runDiff();
       announce(`Loaded ${file.name}.`);
@@ -1648,6 +1996,9 @@ function init() {
       renderQueryOutput(state.lastAnalysis);
     } else if (!document.getElementById("error-banner").hidden) {
       clearExecutionOutputsOnError("syntax", []);
+    }
+    if (state.selectedTraceId) {
+      renderWaterfallForTrace(state.selectedTraceId);
     }
   });
 

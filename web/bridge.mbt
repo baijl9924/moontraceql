@@ -58,6 +58,20 @@ pub fn sample_dataset() -> String {
 }
 
 ///|
+/// Returns the built-in 2-trace Jaeger Query API JSON sample with cross-trace links.
+#export_name("sample_jaeger_dataset")
+pub fn sample_jaeger_dataset() -> String {
+  @tql.sample_jaeger_dataset()
+}
+
+///|
+/// Returns the built-in 2-trace Zipkin v2 JSON span array sample.
+#export_name("sample_zipkin_dataset")
+pub fn sample_zipkin_dataset() -> String {
+  @tql.sample_zipkin_dataset()
+}
+
+///|
 /// Parses (or reuses cached) OTLP JSON or NDJSON payload and returns store stats.
 /// Individual waterfalls are fetched on demand via `trace_waterfall_json`.
 #export_name("inspect_store_json")
@@ -424,6 +438,50 @@ pub fn analyze_range_query_json(
         ("result", @tql.range_metrics_to_json(range_out)),
         ("waterfalls", Json::array([])),
         ("store_stats", @tql.store_stats_to_json(store)),
+      ]).stringify()
+  }
+}
+
+///|
+/// Resolves outgoing and incoming cross-trace `span.links` using lenient ID policy.
+/// Pass an empty `trace_id` to resolve all span links across the entire store.
+#export_name("trace_links_json")
+pub fn trace_links_json(otlp_input : String, trace_id : String) -> String {
+  trace_links_with_mode_json(otlp_input, trace_id, false)
+}
+
+///|
+/// Resolves cross-trace `span.links` with explicit strict 32/16-hex ID validation.
+/// Pass an empty `trace_id` to resolve all span links across the entire store.
+#export_name("trace_links_with_mode_json")
+pub fn trace_links_with_mode_json(
+  otlp_input : String,
+  trace_id : String,
+  strict : Bool,
+) -> String {
+  let (store, _, _) = match get_or_parse_store(otlp_input, strict) {
+    Ok(v) => v
+    Err(msg) =>
+      return j_obj([("ok", Json::boolean(false)), ("error", Json::string(msg))]).stringify()
+  }
+  let trimmed = trace_id.trim().to_owned()
+  if trimmed.is_empty() {
+    let links = @tql.resolve_all_links(store)
+    return j_obj([
+      ("ok", Json::boolean(true)),
+      ("all_links", @tql.all_links_to_json(links)),
+    ]).stringify()
+  }
+  match @tql.resolve_trace_links(store, trimmed) {
+    Some(report) =>
+      j_obj([
+        ("ok", Json::boolean(true)),
+        ("links", @tql.trace_links_to_json(report)),
+      ]).stringify()
+    None =>
+      j_obj([
+        ("ok", Json::boolean(false)),
+        ("error", Json::string("Trace `\{trimmed}` not found")),
       ]).stringify()
   }
 }

@@ -1,6 +1,6 @@
 # MoonTraceQL (`baijl9924/moontraceql`, v0.2.0)
 
-Pure-MoonBit OpenTelemetry TraceQL v2 query engine targeting Grafana Tempo 2.9.x (`v2.9.5`) semantics, with a static semantic validator/linter, canonical formatter, bounded RE2-compatible Thompson NFA regex engine, OTLP JSON/NDJSON store, critical-path analyzer, trace latency diff tool, CLI, and browser playground. Zero external dependencies beyond `moonbitlang/core`, compiling to `wasm-gc`, `wasm`, `js`, and `native`.
+Pure-MoonBit OpenTelemetry TraceQL v2 query engine targeting Grafana Tempo 2.9.x (`v2.9.5`) semantics, with a static semantic validator/linter, canonical formatter, bounded RE2-compatible Thompson NFA regex engine, OTLP/Jaeger/Zipkin trace importers, cross-trace `span.links` lookup, critical-path analyzer, trace latency diff tool, CLI, and browser playground. Zero external dependencies beyond `moonbitlang/core`, compiling to `wasm-gc`, `wasm`, `js`, and `native`.
 
 Live interactive browser playground (compiled from MoonBit `web/` to client-side ESM JS):
 https://baijl9924.github.io/moontraceql/
@@ -35,7 +35,8 @@ MoonTraceQL is an independent MoonBit implementation of the TraceQL v2 language 
 | TraceQL Metrics & query hints | Two-stage metrics pipeline in both snapshot (`mode: "snapshot"`) and time-bucketed range (`mode: "range"`, `execute_range` / `--step <dur>` / `--empty-buckets <auto\|null\|zero>`) modes: all 9 first-stage functions (`rate`, `count_over_time`, `avg_over_time`, `min_over_time`, `max_over_time`, `sum_over_time`, multi-quantile `quantile_over_time(attr, p1, p2, ...)`, `histogram_over_time`, and `compare({ ... }[, topN[, start, end]])`), second-stage `topk(N)` and `bottomk(N)`, and trailing `with (...)` hints (`sample`, `trace_sample`, `span_sample`, `exemplars`, `most_recent`). | Distinguishes `sample_count` from `matched_span_count`, returns `null` / `N/A` on missing attributes, uses length-prefixed group-by keys, applies `sample`/`trace_sample`/`span_sample` hints only to metrics queries (never silently dropping traces on plain searches), and attaches span exemplars when `with (exemplars = true)` is set. In-memory range queries enforce a 1,024-bucket cap and bucket spans by `start_time_unix_nano`. |
 | Regex (`=~`, `!~`) | Full-string anchored match (`^...$`) matching TraceQL/PromQL defaults; use `.*foo.*` for substring matching. Bounded linear-time Thompson NFA (`MAX_PATTERN_LEN=4096`, `MAX_GROUP_DEPTH=64`, `MAX_NFA_INSTRUCTIONS=8192`, `MAX_EMIT_STEPS=16384`) without exponential backtracking. | Supports Go/RE2 syntax commonly used in TraceQL: inline and scoped flags `(?imsU)` / `(?-imsU)` / `(?flags:...)`, named groups `(?P<name>...)`, `\A`/`\z`/`\b`/`\B`, `\Q...\E`, `\xHH`/`\x{...}`, POSIX classes `[[:alpha:]]`, Unicode properties `\p{...}`/`\P{...}`, and Unicode case folding. |
 | Formatter & validator | Canonical formatter preserving exact integer duration units (`619999us` stays `619999us`), float literal type (`1.0` stays `1.0` so float division never degrades to integer division), right-associative `^`, equal-precedence left-associative `&&`/`||` parenthesization, nested pipelines, scalar filters, `compare`, `topk`/`bottomk`, and `with (...)` hints. Unified `execute()` runs `parse -> lint -> eval`, rejecting `E001-E006`. CLI `lint` exits 1 on Error diagnostics. | Explicit `execute_unchecked()` skips lint warnings while still enforcing engine runtime invariants (post-metrics stages, quantile bounds, `compare()` ranking exclusion, and multi-spanset structural join checks). |
-| OTLP/JSON & NDJSON | Parses `ExportTraceServiceRequest`, batch arrays, flat `spans`, and Collector NDJSON (`parse_otlp_auto`). Normalizes IDs to lowercase, rejects all-zero `traceId`/`spanId`, preserves exact `int64` via `@json.parse(..., preserve_number_repr=true)`, preserves `arrayValue`, `kvlistValue`, and `bytesValue`, reports field paths on malformed known fields, and ignores unknown forward-compatible fields. JSON export serializes `int64` outside IEEE-754 safe range (`[-2^53+1, 2^53-1]`) as decimal strings. | Lenient mode (default) allows readable short demo IDs; pass `strict=true` or `--strict` to enforce W3C/OTLP 32-hex `traceId` and 16-hex `spanId` validation (verified against `examples/otel_collector_strict.json`). |
+| OTLP, Jaeger & Zipkin ingestion | Auto-detects (`parse_traces_auto` / `parse_otlp_auto`) OpenTelemetry OTLP/JSON (`ExportTraceServiceRequest`, batch arrays, flat `spans`, Collector NDJSON), Jaeger Query API JSON (`parse_jaeger_json`: `data[]` + `processes`, `CHILD_OF` parents, `FOLLOWS_FROM` cross-trace links, typed tags, logs), and Zipkin v2 JSON span arrays (`parse_zipkin_v2_json`: flat `[span, ...]` or nested `[[span, ...]]`, `localEndpoint`/`remoteEndpoint`, `annotations`, `error` tags). Normalizes IDs to lowercase, rejects all-zero IDs, preserves exact `int64` via `@json.parse(..., preserve_number_repr=true)`, preserves `arrayValue`, `kvlistValue`, and `bytesValue`, reports field paths on malformed known fields, and ignores unknown forward-compatible fields. JSON export serializes `int64` outside IEEE-754 safe range (`[-2^53+1, 2^53-1]`) as decimal strings. | Lenient mode (default) allows readable short demo IDs; pass `strict=true` or `--strict` to enforce W3C/OTLP 32-hex `traceId` and 16-hex `spanId` validation (verified against `examples/otel_collector_strict.json`, `examples/jaeger_trace.json`, and `examples/zipkin_v2_spans.json`). |
+| Cross-trace `span.links` lookup | Resolves outgoing and incoming cross-trace `span.links` across the loaded `TraceStore` (`resolve_trace_links`, `resolve_all_links`, `lookup_linked_traces`, CLI `links [--file <path>] [--strict] [--json] [trace_id]`, and browser `trace_links_with_mode_json`). Surfaces clickable cross-trace jumps in the Playground Waterfall and Span Inspector alongside external unresolved link badges and URL hash query sharing (`#q=...&ds=...&step=...&trace=...&tab=...`). | Works uniformly on OTLP `links` and Jaeger `FOLLOWS_FROM` / cross-trace `CHILD_OF` references. |
 | Critical path | Inferred from parent-child wall-clock interval overlap via `O(k log k)` sorted-child backward sweep. Reports `root_count`, `orphan_count`, `clock_skew_count`, `attributed_duration_ns`, `unattributed_duration_ns`, and data quality notes. | Wall-clock overlap inference cannot prove causal blocking across asynchronous queues or uninstrumented work. |
 
 ### Known Differences & Intentional Extensions vs. Grafana Tempo 2.9.5
@@ -51,16 +52,16 @@ MoonTraceQL is an independent MoonBit implementation of the TraceQL v2 language 
 
 | Package | Responsibility |
 | :--- | :--- |
-| `model` | OpenTelemetry `Span`/`Trace`/`TraceStore` model, iterative Euler-tour index (`dfs_order`, `nestedSetLeft`/`Right`/`Parent`), strict/lenient OTLP JSON & Collector NDJSON decoder |
+| `model` | OpenTelemetry `Span`/`Trace`/`TraceStore` model, iterative Euler-tour index (`dfs_order`, `nestedSetLeft`/`Right`/`Parent`), strict/lenient OTLP JSON/NDJSON, Jaeger JSON, and Zipkin v2 decoders |
 | `regex` | Bounded RE2-compatible Thompson NFA regex engine (explicit-stack epsilon closure, flags `(?imsU)`, boundaries, POSIX/Unicode classes, instruction/depth/length limits) |
 | `lexer` | Source-spanned TraceQL v2 lexer (compound & Prometheus durations, leading/trailing-dot floats, `&>>`/`&>`/`&<<`/`&<`/`&~`, `span:`/`trace:` identifiers, raw backtick strings) |
 | `ast` | TraceQL v2 AST (`SpansetExpr`, `ScalarExpr`, `PipelineStage`, `MetricFunc`, `MetricsSecondStageOp`, `QueryHint`) and canonical formatter (`format_query`, `format_duration_exact`) |
 | `parser` | Recursive-descent + Pratt parser covering TraceQL v2 grammar with `^~~~` caret error diagnostics |
 | `linter` | Static type checking, regex pre-validation, and query lints (`E001-E006`, `W001-W006`, `H001`) |
-| `engine` | Grouped spanset pipeline executor, `O(N)` structural joins, OTLP `arrayValue` matching, scalar pipelines, two-stage TraceQL Metrics (`compare`, `topk`/`bottomk`, `with(...)` hints), critical-path analyzer, ASCII waterfall, and trace diff |
-| `cmd/main` | Cross-target CLI (`demo`, `stats`, `query`, `diff`, `lint`, `fmt`, `waterfall`, `--strict`, `--json`, `--file` on JS) |
+| `engine` | Grouped spanset pipeline executor, `O(N)` structural joins, OTLP `arrayValue` matching, scalar pipelines, two-stage TraceQL Metrics (`compare`, `topk`/`bottomk`, `with(...)` hints), cross-trace `span.links` resolution, critical-path analyzer, ASCII waterfall, and trace diff |
+| `cmd/main` | Cross-target CLI (`demo`, `stats`, `query`, `links`, `diff`, `lint`, `fmt`, `waterfall`, `--strict`, `--json`, `--file` on JS) |
 | `cmd/cli` | Native/Wasm file CLI using stdlib `moonbitlang/core/async/fs` (zero C FFI) |
-| `web` | MoonBit `foreign_library` (`#export_name`) with cached `TraceStore`, single-pass AST reuse, and on-demand waterfall JSON powering `docs/` |
+| `web` | MoonBit `foreign_library` (`#export_name`) with cached `TraceStore`, single-pass AST reuse, cross-trace link resolution, and on-demand waterfall JSON powering `docs/` |
 
 ## Installation & Local Verification
 
@@ -91,15 +92,17 @@ moon build --deny-warn --target js --release --strip web
 cp _build/js/release/build/web/web.js _build/js/release/build/web/web.mjs
 node scripts/verify_conformance.mjs ./_build/js/release/build/web/web.mjs
 
-# Run strict OTLP Collector fixture, range metrics, two-stage topk, and built-in 8-scenario demo
+# Run strict OTLP, Jaeger JSON, Zipkin v2, cross-trace links, range metrics, topk, and built-in demo
 moon run --target native cmd/cli -- stats --strict --file examples/otel_collector_strict.json --json
+moon run --target native cmd/cli -- links --strict --file examples/jaeger_trace.json
+moon run --target native cmd/cli -- query --strict --file examples/zipkin_v2_spans.json '{ span.peer.service = "redis-cache" && span:status = error }'
 moon run --target native cmd/cli -- query --file examples/collector_export.ndjson --step 2s '{} | count_over_time() by (span:status)'
 moon run --target native cmd/cli -- query --file examples/collector_export.ndjson '{} | count_over_time() by (resource.service.name) | topk(3) with (exemplars = true)'
 moon run cmd/main -- demo
 moon package --list
 ```
 
-The browser ESM functions `trace_waterfall_json` and `diff_traces_json` use lenient OTLP IDs on every call. For strict IDs, call `trace_waterfall_with_mode_json(payload, traceId, matchedIdsJson, true)` or `diff_traces_with_mode_json(payload, baselineId, candidateId, true)`. The store cache is keyed by both the payload and the validation mode.
+The browser ESM functions `trace_waterfall_json`, `trace_links_json`, and `diff_traces_json` use lenient OTLP IDs on every call. For strict IDs, call `trace_waterfall_with_mode_json(payload, traceId, matchedIdsJson, true)`, `trace_links_with_mode_json(payload, traceId, true)`, or `diff_traces_with_mode_json(payload, baselineId, candidateId, true)`. The store cache is keyed by both the payload and the validation mode.
 
 To run the Playground locally:
 
@@ -128,6 +131,8 @@ Executable doc-tests live in [README.mbt.md](./README.mbt.md) and are executed a
 - [examples/microservices_and_agent_otlp.json](./examples/microservices_and_agent_otlp.json)
 - [examples/collector_export.ndjson](./examples/collector_export.ndjson)
 - [examples/otel_collector_strict.json](./examples/otel_collector_strict.json) (strict 32/16-hex OTLP export with `int64 > 2^53`, `arrayValue`, `kvlistValue`, `bytesValue`)
+- [examples/jaeger_trace.json](./examples/jaeger_trace.json) (strict 32/16-hex Jaeger Query API export with cross-trace `FOLLOWS_FROM` link and `int64 > 2^53` tag)
+- [examples/zipkin_v2_spans.json](./examples/zipkin_v2_spans.json) (strict 32/16-hex Zipkin v2 span array with `localEndpoint`, `remoteEndpoint`, `annotations`, and `error` tag mapping)
 - [examples/otel_sdk_workflow.md](./examples/otel_sdk_workflow.md) (external `moon.work` consumer & `moonbit-community/opentelemetry.mbt` -> Collector workflow)
 - [examples/queries.traceql](./examples/queries.traceql)
 - [traceql_v2_spec_test.mbt](./traceql_v2_spec_test.mbt) (original MoonTraceQL TraceQL v2 specification test suite covering grammar, operator precedence, `nil` semantics, spanset pipelines, `arrayValue` matching, two-stage metrics, query hints, and RE2 regex compliance)

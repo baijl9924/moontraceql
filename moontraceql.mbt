@@ -65,7 +65,36 @@ pub fn parse_otlp_ndjson(
 }
 
 ///|
-/// Auto-detects and parses OTLP JSON, OTLP batch arrays, or OTLP NDJSON.
+/// Parses a Jaeger Query API JSON payload (`{ "data": [...] }` or single trace object).
+pub fn parse_jaeger_json(
+  json_text : String,
+  strict~ : Bool = false,
+) -> @model.TraceStore raise @model.OtlpParseError {
+  @model.parse_jaeger_json(json_text, strict~)
+}
+
+///|
+/// Parses a Zipkin v2 JSON span array (flat `[span, ...]` or nested `[[span, ...], ...]`).
+pub fn parse_zipkin_v2_json(
+  json_text : String,
+  strict~ : Bool = false,
+) -> @model.TraceStore raise @model.OtlpParseError {
+  @model.parse_zipkin_v2_json(json_text, strict~)
+}
+
+///|
+/// Auto-detects and parses OTLP JSON, OTLP batch arrays, OTLP NDJSON, Jaeger JSON,
+/// or Zipkin v2 JSON span arrays into an indexed `TraceStore`.
+pub fn parse_traces_auto(
+  payload : String,
+  strict~ : Bool = false,
+) -> @model.TraceStore raise @model.OtlpParseError {
+  @model.parse_traces_auto(payload, strict~)
+}
+
+///|
+/// Auto-detects and parses OTLP JSON, OTLP batch arrays, OTLP NDJSON, Jaeger JSON,
+/// or Zipkin v2 JSON span arrays. Alias of `parse_traces_auto`.
 pub fn parse_otlp_auto(
   payload : String,
   strict~ : Bool = false,
@@ -234,6 +263,44 @@ pub fn diff_traces(
   candidate : @model.Trace,
 ) -> @engine.TraceDiffReport {
   @engine.diff_traces(baseline, candidate)
+}
+
+///|
+/// Resolves outgoing and incoming cross-trace `span.links` for a single trace in `store`.
+pub fn resolve_trace_links(
+  store : @model.TraceStore,
+  trace_id : String,
+) -> @engine.TraceLinksReport? {
+  @engine.resolve_trace_links(store, trace_id)
+}
+
+///|
+/// Resolves every `span.link` across all traces in `store`.
+pub fn resolve_all_links(
+  store : @model.TraceStore,
+) -> Array[@engine.ResolvedSpanLink] {
+  @engine.resolve_all_links(store)
+}
+
+///|
+/// Returns deduplicated trace IDs in `store` linked to `trace_id` via `span.links`.
+pub fn lookup_linked_traces(
+  store : @model.TraceStore,
+  trace_id : String,
+) -> Array[String] {
+  @engine.lookup_linked_traces(store, trace_id)
+}
+
+///|
+/// Formats a `TraceLinksReport` into readable terminal text.
+pub fn render_trace_links(report : @engine.TraceLinksReport) -> String {
+  @engine.render_trace_links(report)
+}
+
+///|
+/// Formats a store-wide list of resolved span links into readable terminal text.
+pub fn render_all_links(links : Array[@engine.ResolvedSpanLink]) -> String {
+  @engine.render_all_links(links)
 }
 
 ///|

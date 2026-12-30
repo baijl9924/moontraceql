@@ -12,6 +12,8 @@ import {
 }
 
 // Values
+pub fn all_links_to_json(Array[@engine.ResolvedSpanLink]) -> @json.Json
+
 pub fn critical_path(@model.Trace) -> @engine.CriticalPathReport
 
 pub fn critical_path_to_json(@engine.CriticalPathReport) -> @json.Json
@@ -34,7 +36,11 @@ pub fn format_query(String) -> String raise @parser.ParseError
 
 pub fn lint_query(String) -> Array[@linter.Diagnostic] raise @parser.ParseError
 
+pub fn lookup_linked_traces(@model.TraceStore, String) -> Array[String]
+
 pub fn parse_duration_ns(String) -> Int64 raise @parser.ParseError
+
+pub fn parse_jaeger_json(String, strict? : Bool) -> @model.TraceStore raise @model.OtlpParseError
 
 pub fn parse_otlp_auto(String, strict? : Bool) -> @model.TraceStore raise @model.OtlpParseError
 
@@ -44,9 +50,15 @@ pub fn parse_otlp_ndjson(String, strict? : Bool) -> @model.TraceStore raise @mod
 
 pub fn parse_query(String) -> @ast.Query raise @parser.ParseError
 
+pub fn parse_traces_auto(String, strict? : Bool) -> @model.TraceStore raise @model.OtlpParseError
+
+pub fn parse_zipkin_v2_json(String, strict? : Bool) -> @model.TraceStore raise @model.OtlpParseError
+
 pub fn query_otlp(String, String, strict? : Bool) -> @engine.EvalOutput raise QueryError
 
 pub fn range_metrics_to_json(@engine.RangeMetricsResult) -> @json.Json
+
+pub fn render_all_links(Array[@engine.ResolvedSpanLink]) -> String
 
 pub fn render_critical_path(@engine.CriticalPathReport) -> String
 
@@ -58,13 +70,27 @@ pub fn render_store_stats(@model.TraceStore) -> String
 
 pub fn render_trace_diff(@engine.TraceDiffReport) -> String
 
+pub fn render_trace_links(@engine.TraceLinksReport) -> String
+
 pub fn render_waterfall(@model.Trace, matched_span_ids? : Array[String], highlight_critical_path? : Bool, bar_width? : Int32) -> String
 
+pub fn resolve_all_links(@model.TraceStore) -> Array[@engine.ResolvedSpanLink]
+
+pub fn resolve_trace_links(@model.TraceStore, String) -> @engine.TraceLinksReport?
+
+pub fn resolved_link_to_json(@engine.ResolvedSpanLink) -> @json.Json
+
+pub fn sample_jaeger_dataset() -> String
+
 pub fn sample_otlp_dataset() -> String
+
+pub fn sample_zipkin_dataset() -> String
 
 pub fn store_stats_to_json(@model.TraceStore) -> @json.Json
 
 pub fn trace_diff_to_json(@engine.TraceDiffReport) -> @json.Json
+
+pub fn trace_links_to_json(@engine.TraceLinksReport) -> @json.Json
 
 pub fn trace_waterfall_to_json(@model.Trace, matched_span_ids? : Array[String]) -> @json.Json
 

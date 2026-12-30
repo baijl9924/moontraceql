@@ -70,6 +70,10 @@
           <span class="badge badge-warn" id="stale-badge" hidden data-i18n="staleBadge">Edited · press Run</span>
         </div>
         <div class="toolbar-actions">
+          <span class="copy-wrap">
+            <button type="button" class="btn btn-secondary" id="btn-share" data-i18n="btnShare">Share URL</button>
+            <span class="copy-tip" id="share-tip" role="status"></span>
+          </span>
           <button type="button" class="btn btn-secondary" id="btn-format" data-i18n="btnFormat">Format</button>
           <button type="button" class="btn btn-primary" id="btn-run" data-i18n="btnRun">Run Query</button>
         </div>
@@ -106,7 +110,7 @@
         <button type="button" role="tab" id="tab-results" aria-selected="true" tabindex="0" data-panel="panel-results" data-i18n="tabResults">Results &amp; Linter</button>
         <button type="button" role="tab" id="tab-waterfall" aria-selected="false" tabindex="-1" data-panel="panel-waterfall" data-i18n="tabWaterfall">Waterfall &amp; Critical Path</button>
         <button type="button" role="tab" id="tab-diff" aria-selected="false" tabindex="-1" data-panel="panel-diff" data-i18n="tabDiff">Trace Latency Diff</button>
-        <button type="button" role="tab" id="tab-data" aria-selected="false" tabindex="-1" data-panel="panel-data" data-i18n="tabData">OTLP Data &amp; ReDoS Lab</button>
+        <button type="button" role="tab" id="tab-data" aria-selected="false" tabindex="-1" data-panel="panel-data" data-i18n="tabData">Trace Data &amp; NFA Lab</button>
       </div>
 
       <div role="tabpanel" id="panel-results" aria-labelledby="tab-results">
@@ -166,6 +170,11 @@
               <div id="cp-quality-notes" class="quality-notes" hidden></div>
               <div id="cp-breakdown" class="cp-bars"></div>
 
+              <div id="cross-links-section" class="cross-links-box" hidden>
+                <h3 data-i18n="crossLinksHeading">Cross-Trace Span Links</h3>
+                <div id="cross-links-list" class="cross-links-list"></div>
+              </div>
+
               <h3 data-i18n="timelineHeading">Interactive Span Timeline</h3>
               <p class="field-hint" data-i18n="timelineHint">Select any span row to inspect its OpenTelemetry attributes, events, links, and Euler-tour coordinates.</p>
               <div id="waterfall-timeline" class="timeline-list"></div>
@@ -206,16 +215,18 @@
         <div class="panel-card two-col-grid">
           <div class="subpanel">
             <div class="subpanel-head">
-              <h3 data-i18n="dataHeading">Custom OTLP JSON / Collector NDJSON</h3>
+              <h3 data-i18n="dataHeading">Custom OTLP / Jaeger / Zipkin Trace Data</h3>
               <div class="toolbar-actions">
                 <input type="file" id="otlp-file-input" class="sr-only-input" accept=".json,.ndjson,.jsonl,.txt">
                 <label for="otlp-file-input" class="btn btn-secondary file-label" data-i18n="btnUpload">Upload File</label>
-                <button type="button" class="btn btn-ghost" id="btn-reset-data" data-i18n="btnReset">Reset Sample</button>
+                <button type="button" class="btn btn-ghost" id="btn-reset-data" data-i18n="btnSampleOtlp">OTLP NDJSON</button>
+                <button type="button" class="btn btn-ghost" id="btn-sample-jaeger" data-i18n="btnSampleJaeger">Jaeger JSON</button>
+                <button type="button" class="btn btn-ghost" id="btn-sample-zipkin" data-i18n="btnSampleZipkin">Zipkin v2</button>
               </div>
             </div>
-            <label for="otlp-textarea" class="visually-hidden">OTLP JSON or NDJSON payload</label>
+            <label for="otlp-textarea" class="visually-hidden">Trace JSON or NDJSON payload</label>
             <p id="otlp-hint" class="field-hint" data-i18n="otlpHint">
-              Paste any OpenTelemetry OTLP/JSON (`resourceSpans`), simplified `{ spans: [...] }`, batch JSON array, or multi-line Collector NDJSON. Everything stays local in your browser.
+              Auto-detects OpenTelemetry OTLP/JSON (`resourceSpans`, flat `spans`, batch arrays, Collector NDJSON), Jaeger JSON (`data[]`), and Zipkin v2 JSON span arrays. Everything stays local in your browser.
             </p>
             <textarea
               id="otlp-textarea"

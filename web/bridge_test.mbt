@@ -76,4 +76,33 @@ test "web bridge: waterfall and diff validation is independent of store history"
   assert_true(diff.contains("\"ok\":true"))
   let rejected = @web.diff_traces_with_mode_json(data, baseline, trace_id, true)
   assert_true(rejected.contains("strict OTLP requires"))
+
+  // Jaeger & Zipkin samples + trace_links mode isolation
+  let jaeger = @web.sample_jaeger_dataset()
+  let j_links = @web.trace_links_with_mode_json(
+    jaeger, "7a8b9c0d1e2f3a4b5c6d7e8f9a0b1c2d", true,
+  )
+  assert_true(j_links.contains("\"ok\":true"))
+  assert_true(j_links.contains("\"resolved_outgoing_count\":1"))
+  assert_true(j_links.contains("\"unresolved_outgoing_count\":1"))
+  assert_true(j_links.contains("kafka-producer"))
+
+  let j_all = @web.trace_links_with_mode_json(jaeger, "", true)
+  assert_true(j_all.contains("\"total_count\":2"))
+
+  let zipkin = @web.sample_zipkin_dataset()
+  let z_res = @web.analyze_query_with_mode_json(
+    zipkin, "{ span.peer.service = \"redis-cache\" && span:status = error }", true,
+  )
+  assert_true(z_res.contains("\"ok\":true"))
+  assert_true(z_res.contains("102030405060708090a0b0c0d0e0f001"))
+
+  // Lenient trace_links_json does not inherit strict mode; strict rejects lenient IDs
+  let lenient_links = @web.trace_links_json(data, "tr-agent-guardrail")
+  assert_true(lenient_links.contains("\"ok\":true"))
+  assert_true(lenient_links.contains("tr-agent-fast"))
+  let strict_rejected_links = @web.trace_links_with_mode_json(
+    data, "tr-agent-guardrail", true,
+  )
+  assert_true(strict_rejected_links.contains("strict OTLP requires"))
 }

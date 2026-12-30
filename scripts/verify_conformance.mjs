@@ -423,4 +423,96 @@ check("float format preservation, runtime type safety, strict bools, leading-dot
   assert.equal(countSpans(searchSample), 21);
 });
 
+// 18. Jaeger JSON importer, exact int64 tags, and cross-trace FOLLOWS_FROM link resolution
+check("Jaeger JSON importer decodes strict 32/16-hex traces, int64 tags, and cross-trace links", () => {
+  const jaegerFile = fs.readFileSync("examples/jaeger_trace.json", "utf8");
+  const stats = JSON.parse(eng.inspect_store_with_mode_json(jaegerFile, true));
+  assert.equal(stats.ok, true, stats.error);
+  assert.equal(stats.stats.trace_count, 2);
+  assert.equal(stats.stats.span_count, 4);
+
+  const qInt64 = JSON.parse(
+    eng.analyze_query_with_mode_json(
+      jaegerFile,
+      "{ span.order.snowflake_id = 9007199254740995 } | select(span.order.snowflake_id)",
+      true,
+    ),
+  );
+  assert.equal(qInt64.ok, true, qInt64.error);
+  assert.equal(qInt64.result.matched_count, 1);
+  assert.equal(
+    qInt64.result.traces[0].rows[0].fields["span.order.snowflake_id"],
+    "9007199254740995",
+  );
+
+  const qLink = JSON.parse(
+    eng.analyze_query_with_mode_json(
+      jaegerFile,
+      '{ link:traceID = "4bf92f3577b34da6a3ce929d0e0e4736" && link.jaeger.ref_type = "FOLLOWS_FROM" }',
+      true,
+    ),
+  );
+  assert.equal(qLink.ok, true, qLink.error);
+  assert.equal(qLink.result.matched_count, 1);
+  assert.equal(qLink.result.traces[0].trace_id, "7a8b9c0d1e2f3a4b5c6d7e8f9a0b1c2d");
+
+  const consLinks = JSON.parse(
+    eng.trace_links_with_mode_json(jaegerFile, "7a8b9c0d1e2f3a4b5c6d7e8f9a0b1c2d", true),
+  );
+  assert.equal(consLinks.ok, true, consLinks.error);
+  assert.equal(consLinks.links.resolved_outgoing_count, 1);
+  assert.equal(consLinks.links.unresolved_outgoing_count, 1);
+  assert.equal(consLinks.links.outgoing[0].target_service_name, "kafka-producer");
+
+  const prodLinks = JSON.parse(
+    eng.trace_links_with_mode_json(jaegerFile, "4bf92f3577b34da6a3ce929d0e0e4736", true),
+  );
+  assert.equal(prodLinks.ok, true, prodLinks.error);
+  assert.equal(prodLinks.links.incoming_count, 1);
+  assert.equal(prodLinks.links.incoming[0].source_service_name, "fulfillment-worker");
+});
+
+// 19. Zipkin v2 span array importer (flat and nested /api/v2/traces)
+check("Zipkin v2 importer maps endpoints, annotations, error tags, and nested trace arrays", () => {
+  const zipkinFile = fs.readFileSync("examples/zipkin_v2_spans.json", "utf8");
+  const stats = JSON.parse(eng.inspect_store_with_mode_json(zipkinFile, true));
+  assert.equal(stats.ok, true, stats.error);
+  assert.equal(stats.stats.trace_count, 2);
+  assert.equal(stats.stats.span_count, 4);
+
+  const qZip = JSON.parse(
+    eng.analyze_query_with_mode_json(
+      zipkinFile,
+      '{ resource.service.name = "edge-proxy" } > { span.peer.service = "redis-cache" && event:name = "cache.miss" && span:status = error }',
+      true,
+    ),
+  );
+  assert.equal(qZip.ok, true, qZip.error);
+  assert.equal(qZip.result.matched_count, 1);
+  assert.equal(qZip.result.traces[0].trace_id, "102030405060708090a0b0c0d0e0f001");
+
+  const nestedZipkin = JSON.stringify([
+    [{ traceId: "102030405060708090a0b0c0d0e0f001", id: "aa00000000000001", name: "a", timestamp: 1000, duration: 50, localEndpoint: { serviceName: "svc-a" } }],
+    [{ traceId: "203040506070808090a0b0c0d0e0f002", id: "bb00000000000001", name: "b", timestamp: 2000, duration: 60, localEndpoint: { serviceName: "svc-b" } }],
+  ]);
+  const nestedStats = JSON.parse(eng.inspect_store_with_mode_json(nestedZipkin, true));
+  assert.equal(nestedStats.ok, true, nestedStats.error);
+  assert.equal(nestedStats.stats.trace_count, 2);
+});
+
+// 20. trace_links_json / trace_links_with_mode_json strict-mode isolation
+check("trace_links_json respects explicit strict/lenient mode isolation", () => {
+  const jaegerSample = eng.sample_jaeger_dataset();
+  assert.equal(JSON.parse(eng.inspect_store_with_mode_json(jaegerSample, true)).ok, true);
+
+  const lenient = JSON.parse(eng.trace_links_json(ds, "tr-agent-guardrail"));
+  assert.equal(lenient.ok, true, lenient.error);
+  assert.equal(lenient.links.resolved_outgoing_count, 1);
+  assert.equal(lenient.links.outgoing[0].target_trace_id, "tr-agent-fast");
+
+  const strictReject = JSON.parse(eng.trace_links_with_mode_json(ds, "tr-agent-guardrail", true));
+  assert.equal(strictReject.ok, false);
+  assert.match(strictReject.error, /strict OTLP requires/);
+});
+
 console.log(`CONFORMANCE_ESM_PASS (${passed}/${passed} checks)`);

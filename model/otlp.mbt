@@ -73,31 +73,14 @@ pub fn parse_otlp_ndjson(
 }
 
 ///|
-/// Auto-detects and parses either standard OTLP JSON (single object or array of
-/// batches) or newline-delimited OTLP NDJSON into an indexed `TraceStore`.
+/// Auto-detects and parses OTLP JSON (single object or batch array), OTLP NDJSON,
+/// Jaeger JSON (`data[]` or single trace), or Zipkin v2 JSON span arrays into an
+/// indexed `TraceStore`. Alias of `parse_traces_auto`.
 pub fn parse_otlp_auto(
   input : String,
   strict~ : Bool = false,
 ) -> TraceStore raise OtlpParseError {
-  let trimmed = input.trim().to_owned()
-  if trimmed.is_empty() {
-    raise InvalidSchema("Empty OTLP input")
-  }
-  let parsed_single : Result[TraceStore, OtlpParseError] = Ok(
-    parse_otlp_json(trimmed, strict~),
-  ) catch {
-    err => Err(err)
-  }
-  match parsed_single {
-    Ok(store) => store
-    Err(InvalidSchema(_) as schema_err) => raise schema_err
-    Err(InvalidJson(_) as json_err) =>
-      if trimmed.contains("\n") {
-        parse_otlp_ndjson(trimmed, strict~)
-      } else {
-        raise json_err
-      }
-  }
+  parse_traces_auto(input, strict~)
 }
 
 ///|

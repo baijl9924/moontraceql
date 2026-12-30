@@ -604,6 +604,102 @@ pub fn trace_diff_to_json(report : @engine.TraceDiffReport) -> Json {
 }
 
 ///|
+/// Serializes a single resolved cross-trace `span.link` to JSON.
+pub fn resolved_link_to_json(link : @engine.ResolvedSpanLink) -> Json {
+  json_obj([
+    ("source_trace_id", Json::string(link.source_trace_id)),
+    ("source_span_id", Json::string(link.source_span_id)),
+    ("source_service_name", Json::string(link.source_service_name)),
+    ("source_span_name", Json::string(link.source_span_name)),
+    ("target_trace_id", Json::string(link.target_trace_id)),
+    ("target_span_id", Json::string(link.target_span_id)),
+    ("resolved", Json::boolean(link.resolved)),
+    (
+      "target_service_name",
+      match link.target_service_name {
+        Some(s) => Json::string(s)
+        None => Json::null()
+      },
+    ),
+    (
+      "target_span_name",
+      match link.target_span_name {
+        Some(s) => Json::string(s)
+        None => Json::null()
+      },
+    ),
+    (
+      "target_status",
+      match link.target_status {
+        Some(st) => Json::string(st.to_string())
+        None => Json::null()
+      },
+    ),
+    (
+      "target_duration_ns",
+      match link.target_duration_ns {
+        Some(ns) => int64_to_json(ns)
+        None => Json::null()
+      },
+    ),
+    (
+      "target_duration_formatted",
+      match link.target_duration_ns {
+        Some(ns) => Json::string(@model.format_duration_ns(ns))
+        None => Json::null()
+      },
+    ),
+    ("attributes", attr_map_to_json(link.attributes)),
+  ])
+}
+
+///|
+/// Serializes a single-trace cross-trace links report to JSON.
+pub fn trace_links_to_json(report : @engine.TraceLinksReport) -> Json {
+  let outgoing : Array[Json] = []
+  for i = 0; i < report.outgoing.length(); i = i + 1 {
+    outgoing.push(resolved_link_to_json(report.outgoing[i]))
+  }
+  let incoming : Array[Json] = []
+  for i = 0; i < report.incoming.length(); i = i + 1 {
+    incoming.push(resolved_link_to_json(report.incoming[i]))
+  }
+  json_obj([
+    ("trace_id", Json::string(report.trace_id)),
+    (
+      "resolved_outgoing_count",
+      Json::number(report.resolved_outgoing_count.to_double()),
+    ),
+    (
+      "unresolved_outgoing_count",
+      Json::number(report.unresolved_outgoing_count.to_double()),
+    ),
+    ("incoming_count", Json::number(report.incoming_count.to_double())),
+    ("outgoing", Json::array(outgoing)),
+    ("incoming", Json::array(incoming)),
+  ])
+}
+
+///|
+/// Serializes a store-wide list of resolved span links to JSON.
+pub fn all_links_to_json(links : Array[@engine.ResolvedSpanLink]) -> Json {
+  let items : Array[Json] = []
+  let mut resolved = 0
+  for i = 0; i < links.length(); i = i + 1 {
+    if links[i].resolved {
+      resolved = resolved + 1
+    }
+    items.push(resolved_link_to_json(links[i]))
+  }
+  json_obj([
+    ("total_count", Json::number(links.length().to_double())),
+    ("resolved_count", Json::number(resolved.to_double())),
+    ("unresolved_count", Json::number((links.length() - resolved).to_double())),
+    ("links", Json::array(items)),
+  ])
+}
+
+///|
 /// Computes a structured summary of all traces, services, and error counts in a `TraceStore`.
 pub fn store_stats_to_json(store : @model.TraceStore) -> Json {
   let svc_spans : Map[String, Int32] = Map([])

@@ -24,8 +24,10 @@ moon run --target native cmd/cli -- query --file examples/collector_export.ndjso
 # Two-stage TraceQL Metrics with topk and exemplars hint
 moon run --target native cmd/cli -- query --file examples/collector_export.ndjson '{} | count_over_time() by (resource.service.name) | topk(3) with (exemplars = true)'
 
-# Validate a strict OTLP Collector export (32-hex traceId / 16-hex spanId / 64-bit intValue)
+# Validate strict OTLP, Jaeger JSON, Zipkin v2, and cross-trace span links
 moon run --target native cmd/cli -- stats --strict --file examples/otel_collector_strict.json --json
+moon run --target native cmd/cli -- links --strict --file examples/jaeger_trace.json
+moon run --target native cmd/cli -- query --strict --file examples/zipkin_v2_spans.json '{ span.peer.service = "redis-cache" && span:status = error }'
 
 # Static lint (exits non-zero on Error diagnostics) and canonical format
 moon run cmd/main -- lint '{ .service.name =~ ".*" } >> {} >> { duration > "slow" }'
@@ -127,6 +129,23 @@ test "readme: query microservices and AI agent OTLP traces with TraceQL v2 seman
     ext.get_trace("tr-agent-n-plus-one").unwrap(),
   )
   assert_true(diff.delta_duration_ns > 1_000_000_000L)
+
+  // 8. Jaeger JSON & Zipkin v2 auto-detected importers and cross-trace link lookup
+  let jaeger_store = @moontraceql.parse_traces_auto(
+    @moontraceql.sample_jaeger_dataset(),
+    strict=true,
+  )
+  assert_eq(jaeger_store.trace_count(), 2)
+  let links = @moontraceql.resolve_trace_links(
+    jaeger_store, "7a8b9c0d1e2f3a4b5c6d7e8f9a0b1c2d",
+  ).unwrap()
+  assert_eq(links.resolved_outgoing_count, 1)
+  assert_eq(links.unresolved_outgoing_count, 1)
+  let zipkin_store = @moontraceql.parse_zipkin_v2_json(
+    @moontraceql.sample_zipkin_dataset(),
+    strict=true,
+  )
+  assert_eq(zipkin_store.trace_count(), 2)
 }
 ```
 

@@ -1,0 +1,90 @@
+[
+  {
+    "traceId": "102030405060708090a0b0c0d0e0f001",
+    "id": "aa00000000000001",
+    "name": "GET /catalog/items",
+    "kind": "SERVER",
+    "timestamp": 1735202000000000,
+    "duration": 265000,
+    "localEndpoint": {
+      "serviceName": "edge-proxy",
+      "ipv4": "10.0.1.12",
+      "port": 443
+    },
+    "tags": {
+      "http.method": "GET",
+      "http.status_code": "503",
+      "error": "upstream cache readonly"
+    }
+  },
+  {
+    "traceId": "102030405060708090a0b0c0d0e0f001",
+    "id": "aa00000000000002",
+    "parentId": "aa00000000000001",
+    "name": "catalog.fetch",
+    "kind": "CLIENT",
+    "timestamp": 1735202000015000,
+    "duration": 220000,
+    "localEndpoint": {
+      "serviceName": "catalog-api",
+      "ipv4": "10.0.2.8",
+      "port": 8080
+    },
+    "remoteEndpoint": {
+      "serviceName": "redis-cache",
+      "ipv4": "10.0.3.19",
+      "port": 6379
+    },
+    "annotations": [
+      { "timestamp": 1735202000030000, "value": "cache.miss" }
+    ],
+    "tags": {
+      "db.system": "redis",
+      "error": "READONLY You cannot write against a read only replica"
+    }
+  },
+  {
+    "traceId": "203040506070808090a0b0c0d0e0f002",
+    "id": "bb00000000000001",
+    "name": "GET /catalog/items",
+    "kind": "SERVER",
+    "timestamp": 1735202001000000,
+    "duration": 42000,
+    "localEndpoint": {
+      "serviceName": "edge-proxy",
+      "ipv4": "10.0.1.12",
+      "port": 443
+    },
+    "tags": {
+      "http.method": "GET",
+      "http.status_code": "200",
+      "otel.status_code": "OK"
+    }
+  },
+  {
+    "traceId": "203040506070808090a0b0c0d0e0f002",
+    "id": "bb00000000000002",
+    "parentId": "bb00000000000001",
+    "name": "catalog.fetch",
+    "kind": "CLIENT",
+    "timestamp": 1735202001006000,
+    "duration": 24000,
+    "localEndpoint": {
+      "serviceName": "catalog-api",
+      "ipv4": "10.0.2.8",
+      "port": 8080
+    },
+    "remoteEndpoint": {
+      "serviceName": "redis-cache",
+      "ipv4": "10.0.3.19",
+      "port": 6379
+    },
+    "annotations": [
+      { "timestamp": 1735202001012000, "value": "cache.hit" }
+    ],
+    "tags": {
+      "db.system": "redis",
+      "otel.status_code": "OK"
+    }
+  }
+]

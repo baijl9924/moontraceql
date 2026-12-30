@@ -9,10 +9,13 @@ fn print_usage() -> Unit {
     "  moon run cmd/main -- demo                              Run full Microservices + AI Agent observability showcase",
   )
   println(
-    "  moon run cmd/main -- stats [--file <path>] [--json]    Inspect loaded OTLP JSON/NDJSON trace inventory",
+    "  moon run cmd/main -- stats [--file <path>] [--json]    Inspect loaded OTLP, Jaeger, or Zipkin trace inventory",
   )
   println(
     "  moon run cmd/main -- query [--file <path>] [--strict] [--step <dur>] [--empty-buckets <auto|null|zero>] [--json] '<traceql>'",
+  )
+  println(
+    "  moon run cmd/main -- links [--file <path>] [--strict] [--json] [trace_id]",
   )
   println(
     "  moon run cmd/main -- diff [--file <path>] [--json] <baseline_id> <candidate_id>",
@@ -229,6 +232,7 @@ fn is_known_subcommand(s : String) -> Bool {
   s == "demo" ||
   s == "stats" ||
   s == "query" ||
+  s == "links" ||
   s == "diff" ||
   s == "lint" ||
   s == "fmt" ||
@@ -422,6 +426,34 @@ fn main {
               }
             Err(msg) => fail_cli(flags.json_mode, msg)
           }
+        }
+      }
+    }
+    "links" => {
+      let store = match load_store(flags.file_path, flags.strict_mode) {
+        Ok(s) => s
+        Err(msg) => {
+          fail_cli(flags.json_mode, msg)
+          return
+        }
+      }
+      if flags.positionals.length() > 0 {
+        let target_id = flags.positionals[0]
+        match @tql.resolve_trace_links(store, target_id) {
+          Some(report) =>
+            if flags.json_mode {
+              println(@tql.trace_links_to_json(report).stringify())
+            } else {
+              println(@tql.render_trace_links(report))
+            }
+          None => fail_cli(flags.json_mode, "Trace `\{target_id}` not found.")
+        }
+      } else {
+        let links = @tql.resolve_all_links(store)
+        if flags.json_mode {
+          println(@tql.all_links_to_json(links).stringify())
+        } else {
+          println(@tql.render_all_links(links))
         }
       }
     }

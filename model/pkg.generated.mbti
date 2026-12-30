@@ -14,11 +14,17 @@ pub fn is_valid_hex_id(String, Int32) -> Bool
 
 pub fn normalize_id(String) -> String
 
+pub fn parse_jaeger_json(String, strict? : Bool) -> TraceStore raise OtlpParseError
+
 pub fn parse_otlp_auto(String, strict? : Bool) -> TraceStore raise OtlpParseError
 
 pub fn parse_otlp_json(String, strict? : Bool) -> TraceStore raise OtlpParseError
 
 pub fn parse_otlp_ndjson(String, strict? : Bool) -> TraceStore raise OtlpParseError
+
+pub fn parse_traces_auto(String, strict? : Bool) -> TraceStore raise OtlpParseError
+
+pub fn parse_zipkin_v2_json(String, strict? : Bool) -> TraceStore raise OtlpParseError
 
 // Errors
 #derive(Eq, @debug.Debug)

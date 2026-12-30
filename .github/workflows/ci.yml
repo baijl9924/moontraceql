@@ -53,7 +53,10 @@ jobs:
           moon run cmd/main -- fmt '{resource.service.name="api"}>>{status=error}'
           moon run cmd/main -- lint '{ span:status = error }'
           moon run --target js cmd/main -- stats --file examples/collector_export.ndjson --json
+          moon run --target js cmd/main -- links --file examples/jaeger_trace.json --strict --json
           moon run --target native cmd/cli -- stats --strict --file examples/otel_collector_strict.json --json
+          moon run --target native cmd/cli -- links --strict --file examples/jaeger_trace.json 7a8b9c0d1e2f3a4b5c6d7e8f9a0b1c2d
+          moon run --target native cmd/cli -- query --strict --file examples/zipkin_v2_spans.json '{ span.peer.service = "redis-cache" && span:status = error }'
           moon run --target native cmd/cli -- query --file examples/collector_export.ndjson --step 2s --json '{} | count_over_time() by (span:status)'
           moon run --target native cmd/cli -- diff --file examples/collector_export.ndjson tr-agent-fast tr-agent-n-plus-one
           moon package --list
