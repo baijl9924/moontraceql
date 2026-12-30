@@ -8,7 +8,7 @@ All notable changes to MoonTraceQL (`baijl9924/moontraceql`) are documented here
 - Added Go RE2 escape validation in `regex/regex.mbt` rejecting PCRE backreferences (`\1`..`\9`) and invalid letter escapes, achieving `520/520 (100.00%)` Go `regexp` (RE2) differential parity.
 - Added configurable `@engine.EvalLimits` (`max_traces`, `max_spans_per_trace`, `max_metric_series`, `max_range_buckets`) across all evaluation entry points and documented bounds in [RESOURCE_LIMITS.md](./RESOURCE_LIMITS.md).
 - Added in-repo randomized structural property tests (30 random multi-root/orphan trees x all 15 structural operators against an independent brute-force parent-walk oracle) and 40 formatter round-trip invariants in `property_and_edge_test.mbt`.
-- Upgraded GitHub Actions CI to a 3-OS matrix (`ubuntu-latest`, `macos-15`, `windows-latest`) across all 4 targets with an explicit `moon info` `.mbti` interface freshness gate.
+- Expanded push/PR GitHub Actions CI (`ci.yml`) to `ubuntu-latest` and `windows-latest` across all 4 targets with an explicit `moon info` `.mbti` interface freshness gate, and mirrored the `.mbti` gate in the optional macOS workflow (`ci-macos.yml`).
 - Clarified conformance accounting, Go RE2 regex parity, Jaeger/Zipkin spec notices, and quarantined upstream Tempo `v2.9.5` defects across [CONFORMANCE.md](./CONFORMANCE.md), [THIRD_PARTY_NOTICES.md](./THIRD_PARTY_NOTICES.md), and [README.md](./README.md).
 
 ## 0.3.0

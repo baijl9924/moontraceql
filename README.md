@@ -75,7 +75,7 @@ Add as a library dependency via `mooncakes.io`:
 moon add baijl9924/moontraceql
 ```
 
-Or clone and run the full local verification gate (mirrored across `ubuntu-latest`, `macos-15`, and `windows-latest` in GitHub Actions CI):
+Or clone and run the full local verification gate (mirrored across `ubuntu-latest` and `windows-latest` on every push in `ci.yml`, plus scheduled/manual macOS verification in `ci-macos.yml`):
 
 ```bash
 git clone https://github.com/baijl9924/moontraceql.git
