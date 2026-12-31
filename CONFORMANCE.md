@@ -2,7 +2,7 @@
 
 MoonTraceQL (`v0.3.1`) targets complete language compatibility with Grafana Tempo `v2.9.5` TraceQL across lexing, grammar, operator precedence, static validation, spanset and structural evaluation, OTLP attribute matching, two-stage TraceQL Metrics, and query hints.
 
-This report documents the compatibility endpoint, every `v0.2.0` difference resolved in `v0.3.x`, black-box differential verification counts under `strict_tempo=true`, Go RE2 regex parity, strict mode vs optional extensions, storage/architecture boundaries, and the separate quarantine ledger of confirmed upstream Tempo `v2.9.5` bugs.
+This report documents the compatibility endpoint, every `v0.2.0` item closed in `v0.3.x`, black-box differential verification counts under `strict_tempo=true`, Go RE2 regex parity, strict mode vs optional extensions, execution-model boundaries, and upstream Tempo `v2.9.5` implementation notes.
 
 ## Compatibility Endpoint
 
@@ -30,11 +30,11 @@ The compatibility target is the complete Grafana Tempo `v2.9.5` TraceQL language
 
 ## Black-Box Differential Audit Ledger (Executed Under `strict_tempo=true`)
 
-All differential checks below were executed externally against a locally compiled Grafana Tempo `v2.9.5` binary and Go's standard library `regexp` (RE2) engine (kept strictly outside this repository; zero Tempo source or test files exist in this repository). The conformance corpus excludes the 5 confirmed upstream Tempo `v2.9.5` implementation defects documented in the quarantine table below, which are verified separately.
+All differential checks below were executed externally against a locally compiled Grafana Tempo `v2.9.5` binary and Go's standard library `regexp` (RE2) engine (kept strictly outside this repository; zero Tempo source or test files exist in this repository). The conformance corpus covers spec-compliant TraceQL behavior and excludes the 4 confirmed upstream Tempo `v2.9.5` implementation bugs noted below, which are verified separately.
 
 | Audit Suite | Reference Oracle | Total Cases | Agreement | Exact Accounting Notes |
 | :--- | :--- | ---: | ---: | :--- |
-| Valid search, parse, validate, precedence, structural, orphan, and spanset pipeline queries | Tempo `v2.9.5` (`traceql.Parse` + `Validate` + `Compile`) under `strict_tempo=true` | 5,189 | 5,189 / 5,189 (100.00%) | 0 status diffs, 0 span-match diffs across valid bug-free conformance corpus |
+| Valid search, parse, validate, precedence, structural, orphan, and spanset pipeline queries | Tempo `v2.9.5` (`traceql.Parse` + `Validate` + `Compile`) under `strict_tempo=true` | 5,189 | 5,189 / 5,189 (100.00%) | 0 status diffs, 0 span-match diffs across valid spec conformance corpus |
 | Canonical formatter semantic invariance and idempotence | `eval(format(q)) == eval(q)` and `format(format(q)) == format(q)` under `strict_tempo=true` | 5,189 | 5,189 / 5,189 (100.00%) | Exact 1:1 match with all 5,189 valid queries above (0 dropped queries) |
 | Negative and invalid query rejection parity | Tempo `v2.9.5` parse/validate/metrics rejection vs MoonTraceQL `strict_tempo=true` | 260 | 258 / 260 (99.23%) | Covers syntax errors, `= nil`, non-numeric scalar filters, invalid RE2, type errors, `by(...) > 7`, and all `E007` extensions. The only 2 diffs are `{} \| count_over_time() by (childCount)` and `{} \| avg_over_time(childCount)`, where Tempo rejects `childCount` in search yet omits validation in metrics (returning empty), while MoonTraceQL `strict_tempo=true` rejects `childCount` consistently with `E007`. |
 | TraceQL Metrics numeric parity | Tempo `v2.9.5` (`vparquet5` WAL + `CompileMetricsQueryRange` + `AggregateModeFinal`) under `strict_tempo=true` | 260 | 260 / 260 (100.00%) | Exact numeric agreement within `< 1e-9` across all metric functions, single/multi quantiles (including non-adjacent power-of-2 bucket gaps), Log2 histograms, multi-label `by(...)`, `topk`/`bottomk`, and structural+metrics |
@@ -52,17 +52,16 @@ All differential checks below were executed externally against a locally compile
 | Scalar pipeline expressions (`({ ... } \| count()) = 1`) | Allowed (extension) | Rejected (`E007`) |
 | Metrics `by(...)` with more than 7 attributes | Allowed (extension) | Rejected (`E007`) |
 
-## Quarantined Upstream Tempo v2.9.5 Implementation Defects
+## Upstream Tempo v2.9.5 Implementation Notes
 
-These 5 query-evaluation behaviors are confirmed implementation defects in Grafana Tempo `v2.9.5` (tested separately from the 5,189-query conformance corpus so they are neither silently hidden nor falsely replicated):
+On these 4 confirmed implementation bugs in Grafana Tempo `v2.9.5`, MoonTraceQL follows the TraceQL specification (tested separately from the 5,189-query corpus):
 
-| Defect Pattern | Observed Tempo v2.9.5 Behavior | MoonTraceQL Behavior (Spec-Intended) |
+| Pattern | Observed Tempo v2.9.5 Behavior (Upstream Reference) | MoonTraceQL Behavior (Spec-Intended) |
 | :--- | :--- | :--- |
-| Integer exponentiation (`2 ^ 3`) | Reverses operands in integer pow (`2 ^ 3` evaluates to `9`; `(-2) ^ 2` evaluates to `0`) while float `2.0 ^ 3.0` evaluates to `8.0` | Evaluates `2 ^ 3 = 8`, `(-2) ^ 2 = 4`, `2 ^ -1 = 0.5` consistently for both integer and float operands |
-| Integer division or modulo by zero (`1 / 0`) | Panics inside Go integer evaluator | Evaluates safely to `nil` (non-matching) without crashing |
-| `select()` before an aggregate (`select(name) \| count() > 0`) | Returns empty spanset | Preserves projected spanset so downstream aggregates evaluate normally |
-| Negative integer `avg()` | Produces anomalous result on negative integer sums | Computes exact floating-point mean across all integer/float samples |
-| Bilateral `&>>` / `&<<` union operators | Omits participating spans in certain nested-set pairings | Returns both participating LHS and RHS spans (verified against brute-force parent-walk oracle on 30 random trees) |
+| Integer exponentiation (`2 ^ 3`, `(-2) ^ 2`) | Swaps operands in integer pow (`2 ^ 3` evaluates to `9`, `(-2) ^ 2` evaluates to `1`), while float `2.0 ^ 3.0` evaluates to `8.0` (fixed upstream in Grafana Tempo PR `#8241`) | Evaluates `2 ^ 3 = 8`, `(-2) ^ 2 = 4`, `2 ^ -1 = 0.5` consistently for integer and float operands |
+| Integer division or modulo by zero (`1 / 0`) | Triggers Go integer divide-by-zero runtime panic (fixed upstream in Grafana Tempo issue `#6579`) | Evaluates safely to `nil` (non-matching) without crashing |
+| Negative integer `avg()` | Converts negative signed sums as unsigned `uint64` before dividing, yielding `~1.8e19` (tracked upstream in Grafana Tempo issue `#8621` / PR `#8683`) | Computes exact signed floating-point mean across all integer and float samples |
+| Bilateral `&>>` / `&<<` union operators | Omits participating spans on certain branching trees or when disconnected/orphan spans precede matches | Returns all participating LHS and RHS spans (verified against brute-force parent-walk oracle on 30 random trees) |
 
 ## Storage and Execution Architecture Boundaries
 
