@@ -1,0 +1,76 @@
+// Generated file, DON'T EDIT IT
+package "baijl9924/moontraceql/semantics"
+
+import {
+  "baijl9924/moontraceql/ast",
+  "baijl9924/moontraceql/model",
+  "moonbitlang/core/debug",
+}
+
+// Values
+pub fn apply_binary(@ast.BinaryOp, @model.AttrValue, @model.AttrValue, Dialect, RegexCache) -> @model.AttrValue raise SemanticError
+
+pub fn apply_unary(@ast.UnaryOp, @model.AttrValue, () -> String) -> @model.AttrValue raise SemanticError
+
+pub fn compare_text(String, String) -> Int32
+
+pub fn compare_values(@ast.BinaryOp, @model.AttrValue, @model.AttrValue, RegexCache) -> Bool raise SemanticError
+
+pub fn fold_constants(@ast.FieldExpr, Dialect, RegexCache) -> @ast.FieldExpr raise SemanticError
+
+pub fn operator_accepts(@ast.BinaryOp, StaticType, StaticType) -> Bool
+
+pub fn references_span(@ast.FieldExpr) -> Bool
+
+pub fn type_name(@model.AttrValue) -> String
+
+pub fn type_of_attr(@ast.AttributeRef) -> StaticType
+
+pub fn type_of_expr(@ast.FieldExpr) -> StaticType
+
+pub fn type_of_intrinsic(@ast.Intrinsic) -> StaticType
+
+pub fn type_of_value(@model.AttrValue) -> StaticType
+
+// Errors
+#derive(Eq, @debug.Debug)
+pub(all) suberror SemanticError {
+  DivisionByZero
+  InvalidPattern(String)
+  UnsupportedOperand(String)
+}
+pub impl Show for SemanticError
+
+// Types and methods
+#derive(Eq, @debug.Debug)
+pub(all) enum Dialect {
+  Tempo295
+  Extended
+}
+pub fn Dialect::from_str(String) -> Self?
+pub fn Dialect::to_string(Self) -> String
+
+pub(all) struct RegexCache {
+  // private fields
+}
+pub fn RegexCache::matches(Self, String, String) -> Bool raise SemanticError
+pub fn RegexCache::new() -> Self
+
+#derive(Eq, @debug.Debug)
+pub(all) enum StaticType {
+  Dynamic
+  TString
+  TInt
+  TFloat
+  TDuration
+  TBool
+  TStatus
+  TKind
+  TNil
+}
+pub fn StaticType::is_boolean(Self) -> Bool
+pub fn StaticType::is_numeric(Self) -> Bool
+
+// Type aliases
+
+// Traits

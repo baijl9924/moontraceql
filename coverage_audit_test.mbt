@@ -175,7 +175,7 @@ test "coverage: formatter and parser all operators, intrinsics, escapes, and err
   // Verify LexFailure and SyntaxError Show formatting paths
   let bad_queries = [
     "{ name = \"unterminated", "/* unclosed comment", "{ name = \"bad\\q\" }", "{ span. = 1 }",
-    "{ parent.123 = 1 }", "{ 1 + }", "{} | count() > ?",
+    "{ 1 + }", "{} | count() > ?",
   ]
   for i = 0; i < bad_queries.length(); i = i + 1 {
     let r : Result[@ast.Query, @parser.ParseError] = Ok(
@@ -278,7 +278,7 @@ test "coverage: evaluator multi-values, string/bool/float ops, clock-skew diagno
   // Exercise event:timeSinceStart, link:spanID, instrumentation.version, bool/float eq, string ordering
   match
     @moontraceql.execute(
-      store, "{ event:timeSinceStart = 100ms && link:spanID = \"up-sp-1\" && instrumentation.version = \"3.0.0\" && span.ok_flag = true && span.ratio = 2.5 && name < \"beta\" && !(parent.name != nil) } | select(event:name, event:timeSinceStart, link:traceID, link:spanID, event.step, link.topic)",
+      store, "{ event:timeSinceStart = 100ms && link:spanID = \"up-sp-1\" && instrumentation:version = \"3.0.0\" && span.ok_flag = true && span.ratio = 2.5 && name < \"beta\" } | select(event:name, event:timeSinceStart, link:traceID, link:spanID, event.step, link.topic)",
     ) {
     TraceResults(r) => {
       assert_eq(r.length(), 1)

@@ -7,6 +7,7 @@ import {
   "baijl9924/moontraceql/linter",
   "baijl9924/moontraceql/model",
   "baijl9924/moontraceql/parser",
+  "baijl9924/moontraceql/semantics",
   "moonbitlang/core/debug",
   "moonbitlang/core/json",
 }
@@ -14,7 +15,7 @@ import {
 // Values
 pub fn all_links_to_json(Array[@engine.ResolvedSpanLink]) -> @json.Json
 
-pub fn compile_query(String, strict_tempo? : Bool) -> CompiledQuery raise QueryError
+pub fn compile_query(String, dialect? : @semantics.Dialect) -> CompiledQuery raise QueryError
 
 pub fn critical_path(@model.Trace) -> @engine.CriticalPathReport
 
@@ -26,21 +27,25 @@ pub fn diff_traces(@model.Trace, @model.Trace) -> @engine.TraceDiffReport
 
 pub fn eval_output_to_json(@engine.EvalOutput) -> @json.Json
 
-pub fn execute(@model.TraceStore, String, strict_tempo? : Bool, limits? : @engine.EvalLimits) -> @engine.EvalOutput raise QueryError
+pub fn execute(@model.TraceStore, String, dialect? : @semantics.Dialect, limits? : @engine.EvalLimits) -> @engine.EvalOutput raise QueryError
 
 pub fn execute_compiled(@model.TraceStore, CompiledQuery, limits? : @engine.EvalLimits) -> @engine.EvalOutput raise QueryError
 
-pub fn execute_range(@model.TraceStore, String, step_ns~ : Int64, start_ns? : Int64?, end_ns? : Int64?, empty_policy? : @engine.EmptyBucketPolicy, strict_tempo? : Bool, limits? : @engine.EvalLimits) -> @engine.RangeMetricsResult raise QueryError
+pub fn execute_range(@model.TraceStore, String, step_ns~ : Int64, start_ns? : Int64?, end_ns? : Int64?, empty_policy? : @engine.EmptyBucketPolicy, dialect? : @semantics.Dialect, limits? : @engine.EvalLimits) -> @engine.RangeMetricsResult raise QueryError
 
 pub fn execute_range_compiled(@model.TraceStore, CompiledQuery, step_ns~ : Int64, start_ns? : Int64?, end_ns? : Int64?, empty_policy? : @engine.EmptyBucketPolicy, limits? : @engine.EvalLimits) -> @engine.RangeMetricsResult raise QueryError
 
-pub fn execute_unchecked(@model.TraceStore, String) -> @engine.EvalOutput raise QueryError
+pub fn execute_unchecked(@model.TraceStore, String, dialect? : @semantics.Dialect) -> @engine.EvalOutput raise QueryError
+
+pub fn explain(@model.TraceStore, String) -> Explanation? raise QueryError
+
+pub fn explain_json(@model.TraceStore, String) -> @json.Json
 
 pub fn extended_otlp_ndjson_dataset() -> String
 
 pub fn format_query(String) -> String raise @parser.ParseError
 
-pub fn lint_query(String, strict_tempo? : Bool) -> Array[@linter.Diagnostic] raise @parser.ParseError
+pub fn lint_query(String, dialect? : @semantics.Dialect) -> Array[@linter.Diagnostic] raise @parser.ParseError
 
 pub fn lookup_linked_traces(@model.TraceStore, String) -> Array[String]
 
@@ -60,7 +65,9 @@ pub fn parse_traces_auto(String, strict? : Bool) -> @model.TraceStore raise @mod
 
 pub fn parse_zipkin_v2_json(String, strict? : Bool) -> @model.TraceStore raise @model.OtlpParseError
 
-pub fn query_otlp(String, String, strict? : Bool, strict_tempo? : Bool) -> @engine.EvalOutput raise QueryError
+pub fn query_otlp(String, String, strict? : Bool, dialect? : @semantics.Dialect) -> @engine.EvalOutput raise QueryError
+
+pub fn query_report(@model.TraceStore, String, dialect? : @semantics.Dialect, json? : Bool) -> String raise QueryError
 
 pub fn range_metrics_to_json(@engine.RangeMetricsResult) -> @json.Json
 
@@ -113,14 +120,18 @@ pub impl Show for QueryError
 // Types and methods
 pub struct CompiledQuery {
   source : String
-  formatted : String
-  ast : @ast.Query
   diagnostics : Array[@linter.Diagnostic]
-  strict_tempo : Bool
   // private fields
 }
-pub fn CompiledQuery::cached_regex_count(Self) -> Int32
+
+pub(all) struct Explanation {
+  tempo_spans : Int32
+  literal_spans : Int32
+  reasons : Array[@linter.Diagnostic]
+}
+pub impl Show for Explanation
 
 // Type aliases
+pub using @semantics {type Dialect}
 
 // Traits

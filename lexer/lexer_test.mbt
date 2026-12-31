@@ -6,27 +6,25 @@ test "tokenize basic spanset with durations and regex" {
   assert_eq(toks[0].kind, LBrace)
   assert_eq(toks[1].kind, Ident("resource"))
   assert_eq(toks[2].kind, Dot)
-  assert_eq(toks[3].kind, Ident("service"))
-  assert_eq(toks[4].kind, Dot)
-  assert_eq(toks[5].kind, Ident("name"))
-  assert_eq(toks[6].kind, Eq)
-  assert_eq(toks[7].kind, StringLit("api-gateway"))
-  assert_eq(toks[8].kind, And)
-  assert_eq(toks[9].kind, Ident("duration"))
-  assert_eq(toks[10].kind, Gt)
-  assert_eq(toks[11].kind, DurationLit(250_000_000L))
-  assert_eq(toks[12].kind, And)
-  assert_eq(toks[13].kind, Ident("name"))
-  assert_eq(toks[14].kind, RegexEq)
-  assert_eq(toks[15].kind, StringLit("^/v[12]/.*"))
-  assert_eq(toks[16].kind, RBrace)
-  assert_eq(toks[17].kind, Eof)
+  assert_eq(toks[3].kind, AttrName("service.name"))
+  assert_eq(toks[4].kind, Eq)
+  assert_eq(toks[5].kind, StringLit("api-gateway"))
+  assert_eq(toks[6].kind, And)
+  assert_eq(toks[7].kind, Ident("duration"))
+  assert_eq(toks[8].kind, Gt)
+  assert_eq(toks[9].kind, DurationLit(250_000_000L))
+  assert_eq(toks[10].kind, And)
+  assert_eq(toks[11].kind, Ident("name"))
+  assert_eq(toks[12].kind, RegexEq)
+  assert_eq(toks[13].kind, StringLit("^/v[12]/.*"))
+  assert_eq(toks[14].kind, RBrace)
+  assert_eq(toks[15].kind, Eof)
 }
 
 ///|
-test "tokenize compound durations, hex, floats, and intrinsics with colons" {
+test "tokenize compound durations, integers, floats, and intrinsics with colons" {
   let toks = @lexer.tokenize(
-    "1m30s 1.5s 500ns 200us 0xff 2.5e-2 event:name 1. 0. 1.e2 .5 .95 .5s",
+    "1m30s 1.5s 500ns 200us 255 2.5e-2 event:name 1. 0. 1.e2 .5 .95 .5s",
   )
   assert_eq(toks[0].kind, DurationLit(90_000_000_000L))
   assert_eq(toks[1].kind, DurationLit(1_500_000_000L))
@@ -124,4 +122,19 @@ test "format_diagnostic renders line, column, and caret underline" {
   assert_true(out.contains("line 2, col 10"))
   assert_true(out.contains("{ name = @ }"))
   assert_true(out.contains("^"))
+}
+
+///|
+test "numbers Tempo's grammar rejects" {
+  for source in ["0xff", "08", "1_000", "9223372036854775808"] {
+    let accepted = try {
+      @lexer.tokenize(source) |> ignore
+      true
+    } catch {
+      _ => false
+    }
+    if accepted {
+      fail("`\{source}` should not tokenize")
+    }
+  }
 }

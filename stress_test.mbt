@@ -116,7 +116,7 @@ test "scale stress: 1,000+ spans structural queries, critical path, and metrics"
     _ => fail("Expected TraceResults")
   }
 
-  // P95 duration metrics across all 4 services (Tempo v2.9.5 Log2 bucket quantile)
+  // P95 duration across all 4 services, interpolated between powers of two
   match
     @moontraceql.execute(
       store, "{} | quantile_over_time(duration, 0.95) by (resource.service.name)",
@@ -125,8 +125,9 @@ test "scale stress: 1,000+ spans structural queries, critical path, and metrics"
       assert_eq(m.series.length(), 4)
       let by_svc : Map[String, String] = Map([])
       for i = 0; i < m.series.length(); i = i + 1 {
-        by_svc[m.series[i].labels[0].1] = m.series[i].formatted_value
+        by_svc[m.series[i].labels[0].1.to_display_string()] = m.series[i].formatted_value
       }
+      // 1.2s and 1.13s both fall in the (1.07s, 2.15s] bucket
       assert_eq(by_svc.get("api-gateway"), Some("2.15s"))
       assert_eq(by_svc.get("agent-orchestrator"), Some("2.15s"))
       assert_eq(by_svc.get("worker-pool"), Some("129.65ms"))
@@ -142,7 +143,7 @@ test "scale stress: 1,000+ spans structural queries, critical path, and metrics"
 }
 
 ///|
-test "multi-event span: Tempo v2.9.5 existential ANY semantics across 3 events" {
+test "multi-event span: = and != both ask whether any of 3 events qualifies" {
   let sp = @model.Span::new(
     trace_id="tr-ev",
     span_id="s-ev",
@@ -178,34 +179,39 @@ test "multi-event span: Tempo v2.9.5 existential ANY semantics across 3 events" 
     TraceResults(r) => assert_eq(r.length(), 1)
     _ => fail("Expected match on 2nd event attribute")
   }
-  // Tempo v2.9.5 evaluates event comparisons existentially across all operators:
-  // event[0] ("attempt") != "throttle" -> matches!
   match @moontraceql.execute(store, "{ event:name != \"throttle\" }") {
     TraceResults(r) => assert_eq(r.length(), 1)
-    _ =>
-      fail("Expected existential != to match because other events != throttle")
+    _ => fail("Expected != to match on the other events")
   }
-  // Single-event span where the only event equals "throttle" must NOT match `!= "throttle"`
-  let single_ev_store = @model.TraceStore::new()
-  single_ev_store.add_spans([
-    @model.Span::new(
-      trace_id="tr-ev-single",
-      span_id="s-ev-single",
-      name="rpc.call",
-      start_time_unix_nano=1_000_000_000L,
-      end_time_unix_nano=1_500_000_000L,
-      events=[
-        {
-          name: "throttle",
-          time_unix_nano: 1_200_000_000L,
-          attributes: { "code": Int(429L) },
-        },
-      ],
-    ),
-  ])
-  match
-    @moontraceql.execute(single_ev_store, "{ event:name != \"throttle\" }") {
-    TraceResults(r) => assert_eq(r.length(), 0)
-    _ => fail("Expected single-event != to return 0")
+}
+
+///|
+test "a trace that is 5,000 spans deep does not exhaust the call stack" {
+  let spans : Array[@model.Span] = []
+  for i in 0..<5000 {
+    spans.push(
+      @model.Span::new(
+        trace_id="deep",
+        span_id="s\{i}",
+        parent_span_id=if i == 0 { "" } else { "s\{i - 1}" },
+        name=if i % 2 == 0 { "even" } else { "odd" },
+        start_time_unix_nano=i.to_int64(),
+        end_time_unix_nano=(10_000 - i).to_int64(),
+      ),
+    )
   }
+  let store = @model.TraceStore::new()
+  store.add_spans(spans)
+  let trace = store.get_trace("deep").unwrap()
+  let report = @moontraceql.critical_path(trace)
+  assert_eq(report.segments.length(), 5000)
+  assert_eq(report.attributed_duration_ns, 10_000L)
+  assert_true(@moontraceql.render_waterfall(trace).contains("Trace deep"))
+  guard @moontraceql.execute(
+      store, "{ name = \"even\" } &>> { name = \"odd\" }",
+    )
+    is TraceResults(traces) else {
+    fail("Expected traces")
+  }
+  assert_eq(traces.length(), 1)
 }

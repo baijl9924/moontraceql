@@ -159,7 +159,7 @@ pub fn trace_waterfall_with_mode_json(
 }
 
 ///|
-/// Parses and canonically formats a TraceQL v2 query string.
+/// Parses and canonically formats a TraceQL query string.
 #export_name("format_query_json")
 pub fn format_query_json(query : String) -> String {
   let res : Result[String, String] = Ok(@tql.format_query(query)) catch {
@@ -194,18 +194,15 @@ pub fn analyze_query_with_mode_json(
   query : String,
   strict : Bool,
 ) -> String {
-  analyze_query_options_json(otlp_input, query, strict, false)
+  analyze_query(otlp_input, query, strict, Tempo295)
 }
 
 ///|
-/// Full query analysis endpoint supporting both strict OTLP ID validation and
-/// strict Grafana Tempo v2.9.5 compatibility checking (`E007` for extensions).
-#export_name("analyze_query_options_json")
-pub fn analyze_query_options_json(
+fn analyze_query(
   otlp_input : String,
   query : String,
   strict : Bool,
-  strict_tempo : Bool,
+  dialect : @tql.Dialect,
 ) -> String {
   let t_total = @bench.monotonic_clock_start()
   let (store, parse_ms, cache_hit) = match
@@ -240,7 +237,7 @@ pub fn analyze_query_options_json(
   }
 
   let formatted = @ast.format_query(ast_query)
-  let diags = @linter.lint(ast_query, strict_tempo~)
+  let diags = @linter.lint(ast_query, dialect~)
   let has_errors = @linter.has_errors(diags)
   if has_errors {
     let total_us = @bench.monotonic_clock_end(t_total)
@@ -261,7 +258,7 @@ pub fn analyze_query_options_json(
 
   let t_eval = @bench.monotonic_clock_start()
   let eval_res : Result[@engine.EvalOutput, String] = Ok(
-    @engine.eval(store, ast_query),
+    @engine.eval(store, ast_query, dialect~),
   ) catch {
     err => Err(Show::to_string(err))
   }
@@ -311,6 +308,13 @@ pub fn analyze_query_options_json(
         ("eval_ms", Json::number(round2(eval_us / 1000.0))),
         ("total_ms", Json::number(round2(total_us / 1000.0))),
         ("cache_hit", Json::boolean(cache_hit)),
+        (
+          "explanation",
+          match dialect {
+            Tempo295 => @tql.explain_json(store, query)
+            Extended => Json::null()
+          },
+        ),
         ("formatted_query", Json::string(formatted)),
         ("has_lint_errors", Json::boolean(false)),
         ("diagnostics", @tql.diagnostics_to_json(diags)),
@@ -334,21 +338,28 @@ pub fn analyze_range_query_json(
   empty_policy_str : String,
   strict : Bool,
 ) -> String {
-  analyze_range_query_options_json(
-    otlp_input, query, step_str, empty_policy_str, strict, false,
+  analyze_range_query(
+    otlp_input,
+    query,
+    step_str,
+    empty_policy_str,
+    strict,
+    Tempo295,
+    None,
+    None,
   )
 }
 
 ///|
-/// Same as `analyze_range_query_json`, with explicit `strict_tempo` compatibility checking.
-#export_name("analyze_range_query_options_json")
-pub fn analyze_range_query_options_json(
+fn analyze_range_query(
   otlp_input : String,
   query : String,
   step_str : String,
   empty_policy_str : String,
   strict : Bool,
-  strict_tempo : Bool,
+  dialect : @tql.Dialect,
+  start_ns : Int64?,
+  end_ns : Int64?,
 ) -> String {
   let t_total = @bench.monotonic_clock_start()
   let (store, parse_ms, cache_hit) = match
@@ -413,7 +424,7 @@ pub fn analyze_range_query_options_json(
   }
 
   let formatted = @ast.format_query(ast_query)
-  let diags = @linter.lint(ast_query, strict_tempo~)
+  let diags = @linter.lint(ast_query, dialect~)
   if @linter.has_errors(diags) {
     let total_us = @bench.monotonic_clock_end(t_total)
     return j_obj([
@@ -433,7 +444,15 @@ pub fn analyze_range_query_options_json(
 
   let t_eval = @bench.monotonic_clock_start()
   let range_res : Result[@engine.RangeMetricsResult, String] = Ok(
-    @engine.eval_range_metrics(store, ast_query, step_ns~, empty_policy~),
+    @engine.eval_range_metrics(
+      store,
+      ast_query,
+      step_ns~,
+      start_ns~,
+      end_ns~,
+      empty_policy~,
+      dialect~,
+    ),
   ) catch {
     err => Err(Show::to_string(err))
   }
@@ -605,4 +624,83 @@ pub fn run_redos_probe_json(repeat_n : Int32) -> String {
       ]).stringify()
     }
   }
+}
+
+///|
+fn option_string(options : Json, name : String) -> String? {
+  match options {
+    Object(m) =>
+      match m.get(name) {
+        Some(String(s)) => Some(s)
+        _ => None
+      }
+    _ => None
+  }
+}
+
+///|
+fn option_bool(options : Json, name : String) -> Bool {
+  match options {
+    Object(m) => m.get(name) is Some(True)
+    _ => false
+  }
+}
+
+///|
+/// Runs a query with options given as a JSON object. All members are optional:
+/// `dialect` (`"tempo-2.9.5"` or `"extended"`), `strict`, `step` (a duration,
+/// which selects range evaluation), `empty` (`"auto"`, `"null"`, `"zero"`), and
+/// `start_ns` / `end_ns` (decimal strings).
+#export_name("analyze_with_options_json")
+pub fn analyze_with_options_json(
+  otlp_input : String,
+  query : String,
+  options_json : String,
+) -> String {
+  fn fail(msg : String) -> String {
+    j_obj([
+      ("ok", Json::boolean(false)),
+      ("stage", Json::string("options")),
+      ("error", Json::string(msg)),
+    ]).stringify()
+  }
+
+  let options = @json.parse(options_json) catch {
+    err => return fail("Invalid options JSON: \{err}")
+  }
+  let dialect = match
+    @tql.Dialect::from_str(option_string(options, "dialect").unwrap_or("")) {
+    Some(d) => d
+    None => return fail("Unknown dialect (use `tempo-2.9.5` or `extended`)")
+  }
+  let strict = option_bool(options, "strict")
+  let step = match option_string(options, "step") {
+    Some(s) if s != "" => s
+    _ => return analyze_query(otlp_input, query, strict, dialect)
+  }
+  let bounds : Array[Int64?] = []
+  let names = ["start_ns", "end_ns"]
+  for i = 0; i < names.length(); i = i + 1 {
+    bounds.push(
+      match option_string(options, names[i]) {
+        Some(raw) =>
+          Some(
+            @string.parse_int64(raw) catch {
+              _ => return fail("`\{names[i]}` must be a decimal string")
+            },
+          )
+        None => None
+      },
+    )
+  }
+  analyze_range_query(
+    otlp_input,
+    query,
+    step,
+    option_string(options, "empty").unwrap_or("auto"),
+    strict,
+    dialect,
+    bounds[0],
+    bounds[1],
+  )
 }

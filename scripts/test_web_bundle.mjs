@@ -1,6 +1,7 @@
 #!/usr/bin/env node
-// Differential & invariant conformance verifier against the compiled MoonBit ESM bundle.
-// Usage: node scripts/verify_conformance.mjs ./_build/js/release/build/web/web.mjs
+// Tests the JavaScript bundle through the functions that the Playground calls.
+// Usage: node scripts/test_web_bundle.mjs ./_build/js/release/build/web/web.mjs
+// Answers are checked against a real Tempo by conformance/check.mjs instead.
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
@@ -103,18 +104,15 @@ check("span:status, span:duration, trace:duration and multi-quantile", () => {
   assert.equal(mq.ok, true);
   assert.equal(mq.result.mode, "snapshot");
   assert.equal(mq.result.series.length, 2);
-  assert.equal(mq.result.series[0].labels.quantile, "0.5");
-  assert.equal(mq.result.series[1].labels.quantile, "0.95");
+  assert.deepEqual(mq.result.series[0].labels, [{ key: "p", value: 0.5 }]);
+  assert.deepEqual(mq.result.series[1].labels, [{ key: "p", value: 0.95 }]);
 });
 
-// 6. Missing attribute metrics yield null value and sample_count=0 (matched_span_count=21)
-check("missing attribute metric returns null value and 0 numeric samples", () => {
+// 6. A metric without a single value has no series
+check("a metric over an attribute that no span has returns no series", () => {
   const r = JSON.parse(eng.analyze_query_json(ds, "{} | avg_over_time(span.missing_attr)"));
   assert.equal(r.ok, true);
-  assert.equal(r.result.series.length, 1);
-  assert.equal(r.result.series[0].value, null);
-  assert.equal(r.result.series[0].sample_count, 0);
-  assert.equal(r.result.series[0].matched_span_count, 21);
+  assert.equal(r.result.series.length, 0);
 });
 
 // 7. Label collision resistance
@@ -133,7 +131,7 @@ check("group-by labels with | and = do not collide", () => {
 });
 
 // 8. Lossless formatter invariants
-check("formatter preserves 619999us and (2 ^ 3) ^ 2 = 64 semantics", () => {
+check("formatter preserves 619999us and (2.0 ^ 3) ^ 2 = 64 semantics", () => {
   const f1 = JSON.parse(eng.format_query_json("{ duration > 619999us }"));
   assert.equal(f1.formatted, "{ duration > 619999us }");
   const q1a = JSON.parse(eng.analyze_query_json(ds, "{ duration > 619999us }"));
@@ -142,8 +140,8 @@ check("formatter preserves 619999us and (2 ^ 3) ^ 2 = 64 semantics", () => {
   assert.equal(countSpans(q1a), 4);
   assert.equal(countSpans(q1b), 4);
 
-  const f2 = JSON.parse(eng.format_query_json("{ (2 ^ 3) ^ 2 = 64 }"));
-  assert.equal(f2.formatted, "{ (2 ^ 3) ^ 2 = 64 }");
+  const f2 = JSON.parse(eng.format_query_json("{ (2.0 ^ 3) ^ 2 = 64 }"));
+  assert.equal(f2.formatted, "{ (2.0 ^ 3) ^ 2 = 64 }");
   const q2 = JSON.parse(eng.analyze_query_json(ds, f2.formatted));
   assert.equal(countSpans(q2), 21);
 });
@@ -257,31 +255,31 @@ check("time-bucketed range metrics enforce step, empty-bucket policies, and mult
   );
   assert.equal(autoRes.ok, true);
   assert.equal(autoRes.result.mode, "range");
-  assert.equal(autoRes.result.bucket_count, 7);
+  assert.equal(autoRes.result.bucket_count, 8);
   assert.ok(autoRes.result.series.length >= 2);
-  // Bucket 3 (+6s..+8s) has 0 spans: auto count_over_time emits 0
+  // Nothing starts in the last step: auto count_over_time emits 0
   for (const s of autoRes.result.series) {
-    assert.equal(s.points[3].value, 0);
+    assert.equal(s.points[7].value, 0);
   }
 
   const nullRes = JSON.parse(
     eng.analyze_range_query_json(ds, "{} | count_over_time()", "2s", "null", false),
   );
   assert.equal(nullRes.ok, true);
-  assert.equal(nullRes.result.series[0].points[3].value, null);
-  assert.equal(nullRes.result.series[0].points[3].formatted_value, "null");
+  assert.equal(nullRes.result.series[0].points[7].value, null);
+  assert.equal(nullRes.result.series[0].points[7].formatted_value, "null");
 
   const avgAuto = JSON.parse(
     eng.analyze_range_query_json(ds, "{} | avg_over_time(span:duration)", "2s", "auto", false),
   );
   assert.equal(avgAuto.ok, true);
-  assert.equal(avgAuto.result.series[0].points[3].value, null);
+  assert.equal(avgAuto.result.series[0].points[7].value, null);
 
   const avgZero = JSON.parse(
     eng.analyze_range_query_json(ds, "{} | avg_over_time(span:duration)", "2s", "zero", false),
   );
   assert.equal(avgZero.ok, true);
-  assert.equal(avgZero.result.series[0].points[3].value, 0);
+  assert.equal(avgZero.result.series[0].points[7].value, 0);
 
   const badNonMetric = JSON.parse(
     eng.analyze_range_query_json(ds, "{ span:status = error }", "2s", "auto", false),
@@ -330,7 +328,7 @@ check("Tempo v2.9.5 spanset &&, arrayValue, nestedSetParent, topk/bottomk, compa
   assert.equal(arrFwd.result.matched_count, 1);
 
   const arrSym = JSON.parse(
-    eng.analyze_query_with_mode_json(strictJson, '{ "ap-.*" =~ resource.cloud.regions }', true),
+    eng.analyze_query_with_mode_json(strictJson, '{ "cn-shenzhen" = resource.cloud.regions }', true),
   );
   assert.equal(arrSym.ok, true);
   assert.equal(arrSym.result.matched_count, 1);
@@ -515,65 +513,4 @@ check("trace_links_json respects explicit strict/lenient mode isolation", () => 
   assert.match(strictReject.error, /strict OTLP requires/);
 });
 
-// 21. Full Grafana Tempo v2.9.5 parity: unquoted k8s slash keys, -2^2, nil!= chaining, (?s) regex, Log2 metrics in seconds, and strict_tempo E007
-check("Tempo v2.9.5 full parity: k8s slash keys, -2^2, (?s) regex, Log2 seconds metrics, and strict_tempo mode", () => {
-  const k8sPayload = JSON.stringify({
-    spans: [
-      {
-        traceId: "tk8s",
-        spanId: "s1",
-        name: "req",
-        startTimeUnixNano: 1000000000,
-        endTimeUnixNano: 1060000000,
-        status: { code: "STATUS_CODE_OK", message: "line1\nline2" },
-        resourceAttributes: { "service.name": "gw", "app.kubernetes.io/name": "edge-gw" },
-        attributes: { "a+1": 99, "1abc": 7, "a": 10 },
-      },
-      {
-        traceId: "tk8s",
-        spanId: "s2",
-        parentSpanId: "missing-parent",
-        name: "orphan",
-        startTimeUnixNano: 1000000000,
-        endTimeUnixNano: 1340000000,
-        status: "ok",
-        resourceAttributes: { "service.name": "gw" },
-      },
-    ],
-  });
-  for (const [q, expected] of [
-    ['{ resource.app.kubernetes.io/name = "edge-gw" }', ["s1"]],
-    ["{ .a+1 = 99 && span.1abc = 7 }", ["s1"]],
-    ["{ -2 ^ 2 = -4 && (-2) ^ 2 = 4 && 2 ^ -1 = 0.5 }", ["s1", "s2"]],
-    ["{ nil != .a = true }", ["s1"]],
-    ['{ statusMessage =~ "line1.*line2" }', ["s1"]],
-    ['{ statusMessage =~ "(?-s)line1.*line2" }', []],
-    ['{ statusMessage = "" && instrumentation:name = "" }', ["s2"]],
-    ["{ nestedSetLeft = 0 && nestedSetParent = 0 }", ["s2"]],
-    ["{} >> { nestedSetLeft = 0 }", []],
-  ]) {
-    const res = JSON.parse(eng.analyze_query_options_json(k8sPayload, q, false, true));
-    assert.equal(res.ok, true, `Expected ok for ${q}: ${res.error}`);
-    assert.equal(res.has_lint_errors, false, `Expected 0 lint errors in strict_tempo for ${q}`);
-    const ids = res.result.traces.flatMap((tr) => tr.matched_span_ids).sort();
-    assert.deepEqual(ids, expected, `Mismatch for ${q}`);
-  }
-
-  // Metrics duration reported in seconds and Log2 histogram buckets
-  const avg = JSON.parse(eng.analyze_query_options_json(k8sPayload, "{} | avg_over_time(duration)", false, true));
-  assert.equal(avg.ok, true);
-  assert.ok(Math.abs(avg.result.series[0].value - 0.2) < 1e-9);
-  const hist = JSON.parse(eng.analyze_query_options_json(k8sPayload, "{} | histogram_over_time(duration)", false, true));
-  assert.equal(hist.ok, true);
-  assert.equal(hist.result.series[0].buckets.length, 2);
-  assert.equal(hist.result.series[0].buckets[0].le, "0.067108864");
-  assert.equal(hist.result.series[0].buckets[1].le, "0.536870912");
-
-  // Strict Tempo v2.9.5 mode rejects MoonTraceQL extensions with E007
-  const extBlocked = JSON.parse(eng.analyze_query_options_json(ds, "{ childCount > 0 }", false, true));
-  assert.equal(extBlocked.ok, true);
-  assert.equal(extBlocked.has_lint_errors, true);
-  assert.ok(extBlocked.diagnostics.some((d) => d.code === "E007"));
-});
-
-console.log(`CONFORMANCE_ESM_PASS (${passed}/${passed} checks)`);
+console.log(`web bundle: ${passed} checks passed`);

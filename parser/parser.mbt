@@ -28,68 +28,21 @@ pub impl Show for ParseError with fn output(self, logger) {
 }
 
 ///|
-const MAX_PARSE_DEPTH : Int32 = 128
-
-///|
 priv struct Parser {
   source : String
-  source_chars : Array[Char]
   tokens : Array[@lexer.Token]
   mut pos : Int32
-  mut depth : Int32
 }
 
 ///|
 fn Parser::new(source : String, tokens : Array[@lexer.Token]) -> Parser {
-  { source, source_chars: source.to_array(), tokens, pos: 0, depth: 0, }
-}
-
-///|
-fn Parser::slice_span(self : Parser, span : @lexer.SourceSpan) -> String {
-  let buf = StringBuilder()
-  let mut i = span.start
-  while i < span.end && i < self.source_chars.length() {
-    buf.write_char(self.source_chars[i])
-    i = i + 1
-  }
-  buf.to_string()
-}
-
-///|
-fn Parser::enter_depth(
-  self : Parser,
-  span : @lexer.SourceSpan,
-) -> Unit raise ParseError {
-  if self.depth >= MAX_PARSE_DEPTH {
-    raise self.error_at(
-      span,
-      "Expression nesting exceeds maximum depth (\{MAX_PARSE_DEPTH})",
-    )
-  }
-  self.depth = self.depth + 1
-}
-
-///|
-fn Parser::leave_depth(self : Parser) -> Unit {
-  if self.depth > 0 {
-    self.depth = self.depth - 1
-  }
+  { source, tokens, pos: 0, }
 }
 
 ///|
 fn Parser::peek(self : Parser) -> @lexer.Token {
   if self.pos < self.tokens.length() {
     self.tokens[self.pos]
-  } else {
-    self.tokens[self.tokens.length() - 1]
-  }
-}
-
-///|
-fn Parser::peek_at(self : Parser, offset : Int32) -> @lexer.Token {
-  let idx = self.pos + offset
-  if idx >= 0 && idx < self.tokens.length() {
-    self.tokens[idx]
   } else {
     self.tokens[self.tokens.length() - 1]
   }
@@ -135,21 +88,21 @@ fn resolve_intrinsic(name : String) -> @ast.Intrinsic? {
     "status" | "span:status" => Some(Status)
     "statusMessage" | "span:statusMessage" => Some(StatusMessage)
     "kind" | "span:kind" => Some(Kind)
-    "span:id" | "spanID" => Some(SpanId)
+    "span:id" => Some(SpanId)
     "span:parentID" => Some(ParentId)
-    "trace:id" | "traceID" => Some(TraceId)
+    "trace:id" => Some(TraceId)
     "rootName" | "trace:rootName" => Some(RootName)
     "rootServiceName" | "trace:rootService" => Some(RootServiceName)
     "traceDuration" | "trace:duration" => Some(TraceDuration)
-    "nestedSetLeft" | "span:nestedSetLeft" => Some(NestedSetLeft)
-    "nestedSetRight" | "span:nestedSetRight" => Some(NestedSetRight)
+    "nestedSetLeft" => Some(NestedSetLeft)
+    "nestedSetRight" => Some(NestedSetRight)
     "nestedSetParent" => Some(NestedSetParent)
-    "childCount" | "span:childCount" => Some(ChildCount)
-    "parent" | "span:parent" => Some(Parent)
+    "childCount" => Some(ChildCount)
+    "parent" => Some(Parent)
     "event:name" => Some(EventName)
     "event:timeSinceStart" => Some(EventTimeSinceStart)
-    "link:traceID" | "link:traceId" => Some(LinkTraceId)
-    "link:spanID" | "link:spanId" => Some(LinkSpanId)
+    "link:traceID" => Some(LinkTraceId)
+    "link:spanID" => Some(LinkSpanId)
     "instrumentation:name" => Some(InstrumentationName)
     "instrumentation:version" => Some(InstrumentationVersion)
     _ => None
@@ -169,224 +122,89 @@ fn resolve_scope(name : String) -> @ast.AttrScope? {
 }
 
 ///|
-fn is_attr_path_token(kind : @lexer.TokenKind) -> Bool {
-  match kind {
-    Ident(_)
-    | IntLit(_)
-    | FloatLit(_)
-    | DurationLit(_)
-    | BoolLit(_)
-    | NilLit
-    | Dot
-    | Plus
-    | Minus
-    | Slash
-    | Star
-    | Percent => true
-    _ => false
-  }
-}
-
-///|
-fn Parser::is_leading_dot_float(
-  self : Parser,
-  tok : @lexer.Token,
-  prev_end : Int32,
-) -> Bool {
+/// Consumes the attribute name the lexer attached to a scope dot.
+fn Parser::expect_attr_name(self : Parser) -> String raise ParseError {
+  let tok = self.peek()
   match tok.kind {
-    FloatLit(_) =>
-      tok.span.start == prev_end && self.slice_span(tok.span).has_prefix(".")
-    _ => false
+    AttrName(name) => {
+      ignore(self.advance())
+      name
+    }
+    _ => raise self.error_at(tok.span, "Expected attribute name after `.`")
   }
 }
 
 ///|
-fn Parser::parse_attr_path_tail(
+/// Parses what follows `parent.`: a scoped attribute (`parent.span.x`), an
+/// intrinsic (`parent.duration`) or an unscoped attribute (`parent.x`).
+fn Parser::parse_parent_member(
   self : Parser,
-  buf : StringBuilder,
-  init_end : Int32,
-) -> String raise ParseError {
-  let mut last_end = init_end
-  while true {
-    let cur = self.peek()
-    if cur.kind == Dot {
+) -> @ast.AttributeRef raise ParseError {
+  let tok = self.peek()
+  match tok.kind {
+    AttrName(name) => {
       ignore(self.advance())
-      let next = self.peek()
-      match next.kind {
-        StringLit(seg) => {
-          ignore(self.advance())
-          buf.write_char('.')
-          buf.write_string(seg)
-          last_end = next.span.end
+      ParentAttr(name)
+    }
+    Dot => {
+      ignore(self.advance())
+      ParentScopedAttr(Unscoped, self.expect_attr_name())
+    }
+    Ident(word) => {
+      ignore(self.advance())
+      match resolve_scope(word) {
+        Some(scope) => {
+          ignore(self.expect(Dot, "`.` after `parent.\{word}`"))
+          ParentScopedAttr(scope, self.expect_attr_name())
         }
-        _ if is_attr_path_token(next.kind) &&
-          next.kind != Dot &&
-          next.span.start == cur.span.end => {
-          ignore(self.advance())
-          buf.write_char('.')
-          buf.write_string(self.slice_span(next.span))
-          last_end = next.span.end
-        }
-        _ =>
-          raise self.error_at(next.span, "Expected attribute segment after `.`")
+        None =>
+          match resolve_intrinsic(word) {
+            Some(intr) => ParentIntrinsic(intr, word)
+            None => raise self.error_at(tok.span, "Unknown intrinsic `\{word}`")
+          }
       }
-    } else if cur.span.start == last_end && is_attr_path_token(cur.kind) {
-      ignore(self.advance())
-      buf.write_string(self.slice_span(cur.span))
-      last_end = cur.span.end
-    } else {
-      break
-    }
-  }
-  buf.to_string()
-}
-
-///|
-/// Parses an unquoted or quoted attribute path following `.`, `span.`, `resource.`,
-/// `event.`, `link.`, `instrumentation.`, or `parent.`.
-/// Matches Grafana Tempo v2.9.5 unquoted attribute identifier lexing: contiguous tokens
-/// including `/`, `-`, `+`, `*`, `%`, `:`, `.`, `_`, letters, and digits (such as
-/// `resource.app.kubernetes.io/name`, `.a+1`, `span.x-request-id`, `span.1abc`) are
-/// joined into one attribute key, while whitespace separates arithmetic operators
-/// (`.a + 1`). Quoted segments (`span."my key"`) are unescaped normally.
-fn Parser::parse_attr_path_segments(
-  self : Parser,
-  dot_end : Int32,
-  allow_leading_num : Bool,
-) -> String raise ParseError {
-  let buf = StringBuilder()
-  let first = self.peek()
-  let last_end = first.span.end
-  match first.kind {
-    StringLit(seg) => {
-      ignore(self.advance())
-      buf.write_string(seg)
-    }
-    Ident(seg) => {
-      ignore(self.advance())
-      buf.write_string(seg)
-    }
-    IntLit(_) | FloatLit(_) | DurationLit(_) if allow_leading_num &&
-      first.span.start == dot_end => {
-      ignore(self.advance())
-      buf.write_string(self.slice_span(first.span))
-    }
-    BoolLit(_) | NilLit | Plus | Minus | Slash | Star | Percent if first.span.start ==
-      dot_end => {
-      ignore(self.advance())
-      buf.write_string(self.slice_span(first.span))
     }
     _ =>
-      raise self.error_at(first.span, "Expected attribute identifier after `.`")
+      raise self.error_at(
+        tok.span,
+        "Expected attribute or intrinsic after `parent.`",
+      )
   }
-  self.parse_attr_path_tail(buf, last_end)
 }
 
 ///|
-fn Parser::parse_attr_path_from_dot_float(
-  self : Parser,
-) -> String raise ParseError {
-  let tok = self.advance()
-  let buf = StringBuilder()
-  // Strip the leading `.` consumed by the lexer's leading-dot float literal (e.g. `.1` -> `1`)
-  let stripped_span = @lexer.SourceSpan::new(
-    tok.span.start + 1,
-    tok.span.end,
-    tok.span.line,
-    tok.span.col + 1,
-  )
-  buf.write_string(self.slice_span(stripped_span))
-  self.parse_attr_path_tail(buf, tok.span.end)
-}
-
-///|
-/// Parses an attribute reference: `.attr`, `span.a.b`, `resource.app.kubernetes.io/name`,
-/// `parent.duration`, `parent.resource.service.name`, or an intrinsic like `duration`.
+/// Parses an attribute reference: `.attr`, `span.a.b`, `resource.service.name`,
+/// `parent.duration`, or an intrinsic such as `duration` or `span:duration`.
 fn Parser::parse_attr_ref(self : Parser) -> @ast.AttributeRef raise ParseError {
   let tok = self.peek()
   match tok.kind {
     Dot => {
-      let dot_tok = self.advance()
-      let path = self.parse_attr_path_segments(dot_tok.span.end, false)
-      ScopedAttr(Unscoped, path)
+      ignore(self.advance())
+      ScopedAttr(Unscoped, self.expect_attr_name())
     }
     Ident(head) => {
       ignore(self.advance())
-      if head == "parent" && self.peek().kind == Dot {
-        let dot1 = self.advance()
-        let sub = self.peek()
-        match sub.kind {
-          Dot => {
-            let dot2 = self.advance()
-            let path = self.parse_attr_path_segments(dot2.span.end, false)
-            ParentScopedAttr(Unscoped, path)
-          }
-          Ident(next_head) =>
-            match resolve_scope(next_head) {
-              Some(scope) if self.peek_at(1).kind == Dot => {
-                ignore(self.advance())
-                let dot2 = self.advance()
-                let path = self.parse_attr_path_segments(dot2.span.end, true)
-                ParentScopedAttr(scope, path)
-              }
-              Some(scope) if self.is_leading_dot_float(
-                  self.peek_at(1),
-                  sub.span.end,
-                ) => {
-                ignore(self.advance())
-                let path = self.parse_attr_path_from_dot_float()
-                ParentScopedAttr(scope, path)
-              }
-              _ =>
-                match resolve_intrinsic(next_head) {
-                  Some(intr) if !(self.peek_at(1).kind == Dot ||
-                    (
-                      self.peek_at(1).span.start == sub.span.end &&
-                      is_attr_path_token(self.peek_at(1).kind)
-                    )) => {
-                    ignore(self.advance())
-                    ParentIntrinsic(intr)
-                  }
-                  _ => {
-                    let path = self.parse_attr_path_segments(
-                      dot1.span.end,
-                      false,
-                    )
-                    ParentScopedAttr(Unscoped, path)
-                  }
-                }
-            }
-          StringLit(_) => {
-            let path = self.parse_attr_path_segments(dot1.span.end, false)
-            ParentScopedAttr(Unscoped, path)
-          }
-          _ =>
-            raise self.error_at(
-              sub.span,
-              "Expected attribute or intrinsic after `parent.`",
-            )
+      // The dot must touch the scope: `span .a` is two tokens, not a path.
+      let dotted = self.peek().kind == Dot &&
+        self.peek().span.start == tok.span.end
+      if dotted && head == "parent" {
+        ignore(self.advance())
+        return self.parse_parent_member()
+      }
+      match resolve_scope(head) {
+        Some(scope) if dotted => {
+          ignore(self.advance())
+          ScopedAttr(scope, self.expect_attr_name())
         }
-      } else {
-        match resolve_scope(head) {
-          Some(scope) if self.peek().kind == Dot => {
-            let dot_tok = self.advance()
-            let path = self.parse_attr_path_segments(dot_tok.span.end, true)
-            ScopedAttr(scope, path)
+        _ =>
+          match resolve_intrinsic(head) {
+            Some(intr) => IntrinsicRef(intr)
+            None =>
+              raise self.error_at(
+                tok.span,
+                "Unknown intrinsic or unscoped identifier `\{head}` (prefix custom attributes with `.`, `span.`, or `resource.`)",
+              )
           }
-          Some(scope) if self.is_leading_dot_float(self.peek(), tok.span.end) => {
-            let path = self.parse_attr_path_from_dot_float()
-            ScopedAttr(scope, path)
-          }
-          _ =>
-            match resolve_intrinsic(head) {
-              Some(intr) => IntrinsicRef(intr)
-              None =>
-                raise self.error_at(
-                  tok.span,
-                  "Unknown intrinsic or unscoped identifier `\{head}` (prefix custom attributes with `.`, `span.`, or `resource.`)",
-                )
-            }
-        }
       }
     }
     _ => raise self.error_at(tok.span, "Expected attribute or intrinsic")
@@ -421,79 +239,191 @@ fn is_metrics_second_stage_keyword(word : String) -> Bool {
 }
 
 ///|
-/// Parses a complete TraceQL v2 query string (Grafana Tempo 2.9.x grammar) into an AST.
+/// Index of the token that closes the parenthesis or brace opened at `open`.
+fn Parser::matching_close(self : Parser, open : Int32) -> Int32 {
+  let mut depth = 0
+  for i = open; i < self.tokens.length(); i = i + 1 {
+    match self.tokens[i].kind {
+      LParen | LBrace => depth = depth + 1
+      RParen | RBrace => {
+        depth = depth - 1
+        if depth == 0 {
+          return i
+        }
+      }
+      _ => ()
+    }
+  }
+  self.tokens.length() - 1
+}
+
+///|
+/// Decides whether the parenthesis at `open` wraps a pipeline (`({} | count() > 1)`,
+/// `(by(name))`) rather than a plain spanset expression (`({} >> {})`). The two
+/// forms cannot be mixed in one expression, so the leading operand settles it.
+fn Parser::paren_wraps_pipeline(self : Parser, open : Int32) -> Bool {
+  let close = self.matching_close(open)
+  match self.tokens[open + 1].kind {
+    LBrace => ()
+    LParen => if self.paren_wraps_pipeline(open + 1) { return true }
+    _ => return true
+  }
+  let mut i = open + 1
+  while i < close {
+    match self.tokens[i].kind {
+      Pipe => return true
+      LParen | LBrace => i = self.matching_close(i) + 1
+      _ => i = i + 1
+    }
+  }
+  false
+}
+
+///|
+/// Kind of the first token behind any opening parentheses.
+fn Parser::first_token_inside_parens(self : Parser) -> @lexer.TokenKind {
+  let mut i = self.pos
+  while i < self.tokens.length() - 1 && self.tokens[i].kind == LParen {
+    i = i + 1
+  }
+  self.tokens[i].kind
+}
+
+///|
+/// Reserved words cannot name a query hint.
+fn is_reserved_word(word : String) -> Bool {
+  match word {
+    "by" | "coalesce" | "select" | "with" | "ok" | "error" | "unset" => true
+    "unspecified"
+    | "internal"
+    | "server"
+    | "client"
+    | "producer"
+    | "consumer" => true
+    _ =>
+      is_aggregate_keyword(word) ||
+      is_metrics_first_stage_keyword(word) ||
+      is_metrics_second_stage_keyword(word) ||
+      !(resolve_intrinsic(word) is None)
+  }
+}
+
+///|
+const MAX_NESTING : Int32 = 256
+
+///|
+const MAX_OPERATORS : Int32 = 1000
+
+///|
+/// Refuses queries whose syntax tree would be too deep to walk by recursion:
+/// every bracket and every operator can add a level.
+fn check_size(
+  tokens : Array[@lexer.Token],
+  source : String,
+) -> Unit raise ParseError {
+  let mut nesting = 0
+  let mut operators = 0
+  for token in tokens {
+    match token.kind {
+      LParen | LBrace => nesting = nesting + 1
+      RParen | RBrace => nesting = nesting - 1
+      Comma
+      | Dot
+      | Pipe
+      | Ident(_)
+      | AttrName(_)
+      | StringLit(_)
+      | IntLit(_)
+      | FloatLit(_)
+      | DurationLit(_)
+      | BoolLit(_)
+      | NilLit
+      | Eof => ()
+      _ => operators = operators + 1
+    }
+    if nesting > MAX_NESTING {
+      raise SyntaxError(
+        "The query nests deeper than \{MAX_NESTING} brackets",
+        token.span,
+        source,
+      )
+    }
+    if operators > MAX_OPERATORS {
+      raise SyntaxError(
+        "The query has more than \{MAX_OPERATORS} operators",
+        token.span,
+        source,
+      )
+    }
+  }
+}
+
+///|
+/// Parses a complete TraceQL query string (Grafana Tempo v2.9.5 grammar) into an AST.
 pub fn parse(input : String) -> @ast.Query raise ParseError {
   let tokens = @lexer.tokenize(input) catch {
     err => raise LexFailure(err, input)
   }
+  check_size(tokens, input)
   let p = Parser::new(input, tokens)
   let start_span = p.peek().span
-
-  // Handle implicit-root pipelines starting with select(...), by(...), or a scalar filter
   let mut has_implicit_root = false
+  let mut can_continue = true
   let mut spanset : @ast.SpansetExpr = Selector(Empty, start_span)
   let pipeline : Array[@ast.PipelineStage] = []
 
   match p.peek().kind {
-    Ident("coalesce") =>
-      raise p.error_at(
-        start_span, "Pipeline cannot start with `coalesce()`; provide a spanset selector first",
-      )
-    Ident("select") | Ident("by") => {
-      has_implicit_root = true
-      pipeline.push(p.parse_non_metrics_stage())
-    }
-    Ident(w) if is_aggregate_keyword(w) => {
-      has_implicit_root = true
-      pipeline.push(p.parse_scalar_filter_stage())
-    }
-    IntLit(_) | FloatLit(_) | DurationLit(_) | Minus => {
-      has_implicit_root = true
-      pipeline.push(p.parse_scalar_filter_stage())
-    }
+    LBrace => spanset = p.parse_spanset_logic()
+    LParen if !p.paren_wraps_pipeline(p.pos) =>
+      spanset = p.parse_spanset_logic()
     LParen => {
-      // Disambiguate parenthesized spanset / spansetPipelineExpression vs scalarPipelineExpressionFilter
+      // `({...} | ...) >> ({...} | ...)`, or a parenthesized scalar filter
       let saved = p.pos
-      let as_spanset : Result[@ast.SpansetExpr, ParseError] = Ok(
-        p.parse_spanset_logic(),
+      let as_pipelines : Result[@ast.SpansetExpr, ParseError] = Ok(
+        p.parse_pipeline_logic(),
       ) catch {
         e => Err(e)
       }
-      match as_spanset {
-        Ok(sp_expr) if p.peek().kind == Eof ||
-          p.peek().kind == Pipe ||
-          p.peek().kind == Ident("with") => spanset = sp_expr
+      match as_pipelines {
+        Ok(expr) if p.peek().kind == Eof || p.peek().kind == Ident("with") => {
+          spanset = expr
+          can_continue = false
+        }
         _ => {
           p.pos = saved
-          let sp_filter = p.parse_scalar_pipeline_filter_stage() catch {
+          let filter = p.parse_scalar_filter_or_pipeline_scalar() catch {
             err =>
-              match as_spanset {
-                Err(sp_err) => raise sp_err
+              match as_pipelines {
+                Err(first) => raise first
                 Ok(_) => raise err
               }
           }
           has_implicit_root = true
-          pipeline.push(sp_filter)
+          pipeline.push(filter)
         }
       }
     }
-    _ => spanset = p.parse_spanset_logic()
+    Ident("coalesce") =>
+      raise p.error_at(
+        start_span, "Pipeline cannot start with `coalesce()`; provide a spanset selector first",
+      )
+    _ => {
+      has_implicit_root = true
+      pipeline.push(p.parse_non_metrics_stage())
+    }
   }
 
   let mut saw_metrics_first = false
   let mut saw_metrics_second = false
-  while p.peek().kind == Pipe {
+  while can_continue && p.peek().kind == Pipe {
     ignore(p.advance())
     let stage_tok = p.peek()
     match stage_tok.kind {
-      Ident(w) if is_metrics_first_stage_keyword(w) =>
-        if saw_metrics_first {
-          // Allow parsing into pipeline so linter emits E005 consistently
-          pipeline.push(p.parse_metrics_first_stage())
-        } else {
-          saw_metrics_first = true
-          pipeline.push(p.parse_metrics_first_stage())
-        }
+      Ident(w) if is_metrics_first_stage_keyword(w) => {
+        // A second metrics function still parses so the linter can report E005
+        saw_metrics_first = true
+        pipeline.push(p.parse_metrics_first_stage())
+      }
       Ident(w) if is_metrics_second_stage_keyword(w) =>
         if !saw_metrics_first {
           raise p.error_at(
@@ -538,7 +468,7 @@ fn Parser::parse_hints_into(
   while true {
     let name_tok = self.peek()
     let name = match name_tok.kind {
-      Ident(s) => {
+      Ident(s) if !is_reserved_word(s) && !s.contains(":") => {
         ignore(self.advance())
         s
       }
@@ -598,31 +528,43 @@ fn Parser::parse_hint_static(
       ignore(self.advance())
       Kind(Unspecified)
     }
+    Minus => raise self.error_at(tok.span, "Hint values cannot be negative")
     _ => self.parse_literal_value()
   }
 }
 
 ///|
 /// Parses spanset logical `&&` and `||` at equal precedence, left-associatively
-/// (matching the TraceQL v2 `%left AND OR` grammar).
+/// (matching the TraceQL `%left AND OR` grammar).
 fn Parser::parse_spanset_logic(
   self : Parser,
 ) -> @ast.SpansetExpr raise ParseError {
-  let mut left = self.parse_spanset_structural()
+  self.parse_logic_of(false)
+}
+
+///|
+/// Same operators, but every operand is a parenthesized pipeline.
+fn Parser::parse_pipeline_logic(
+  self : Parser,
+) -> @ast.SpansetExpr raise ParseError {
+  self.parse_logic_of(true)
+}
+
+///|
+fn Parser::parse_logic_of(
+  self : Parser,
+  pipelines : Bool,
+) -> @ast.SpansetExpr raise ParseError {
+  let mut left = self.parse_structural_of(pipelines)
   while true {
-    match self.peek().kind {
-      And => {
-        let op_tok = self.advance()
-        let right = self.parse_spanset_structural()
-        left = BinarySpanset(Union, left, right, op_tok.span)
-      }
-      Or => {
-        let op_tok = self.advance()
-        let right = self.parse_spanset_structural()
-        left = BinarySpanset(Or, left, right, op_tok.span)
-      }
+    let op : @ast.StructuralOp = match self.peek().kind {
+      And => Union
+      Or => Or
       _ => break
     }
+    let op_tok = self.advance()
+    let right = self.parse_structural_of(pipelines)
+    left = BinarySpanset(op, left, right, op_tok.span)
   }
   left
 }
@@ -650,21 +592,34 @@ fn token_to_structural_op(kind : @lexer.TokenKind) -> @ast.StructuralOp? {
 }
 
 ///|
-fn Parser::parse_spanset_structural(
+fn Parser::parse_structural_of(
   self : Parser,
+  pipelines : Bool,
 ) -> @ast.SpansetExpr raise ParseError {
-  let mut left = self.parse_spanset_primary()
+  let mut left = self.parse_spanset_operand(pipelines)
   while true {
     match token_to_structural_op(self.peek().kind) {
       Some(op) => {
         let op_tok = self.advance()
-        let right = self.parse_spanset_primary()
+        let right = self.parse_spanset_operand(pipelines)
         left = BinarySpanset(op, left, right, op_tok.span)
       }
       None => break
     }
   }
   left
+}
+
+///|
+fn Parser::parse_spanset_operand(
+  self : Parser,
+  pipelines : Bool,
+) -> @ast.SpansetExpr raise ParseError {
+  if pipelines {
+    self.parse_wrapped_pipeline()
+  } else {
+    self.parse_spanset_primary()
+  }
 }
 
 ///|
@@ -705,57 +660,10 @@ fn Parser::parse_spanset_primary(
       Selector(expr, span)
     }
     LParen => {
-      let open = self.advance()
-      self.enter_depth(open.span)
-      // Parentheses may wrap a spanset expression OR a full spansetPipeline (wrappedSpansetPipeline).
-      let first_stages : Array[@ast.PipelineStage] = []
-      let mut leading_spanset : @ast.SpansetExpr? = None
-      match self.peek().kind {
-        Ident("select") | Ident("by") =>
-          first_stages.push(self.parse_non_metrics_stage())
-        Ident(w) if is_aggregate_keyword(w) =>
-          first_stages.push(self.parse_scalar_filter_stage())
-        IntLit(_) | FloatLit(_) | DurationLit(_) | Minus =>
-          first_stages.push(self.parse_scalar_filter_stage())
-        _ => leading_spanset = Some(self.parse_spanset_logic())
-      }
-      let out : @ast.SpansetExpr = if self.peek().kind == Pipe {
-        match leading_spanset {
-          Some(sp) => first_stages.push(SpansetStage(sp, open.span))
-          None => ()
-        }
-        while self.peek().kind == Pipe {
-          ignore(self.advance())
-          first_stages.push(self.parse_non_metrics_stage())
-        }
-        let close = self.expect(RParen, "`)` to close grouped spanset pipeline")
-        let span = @lexer.SourceSpan::new(
-          open.span.start,
-          close.span.end,
-          open.span.line,
-          open.span.col,
-        )
-        PipelineExpr(first_stages, span)
-      } else {
-        let close = self.expect(
-          RParen,
-          "`)` to close grouped spanset expression",
-        )
-        match leading_spanset {
-          Some(sp) => sp
-          None => {
-            let span = @lexer.SourceSpan::new(
-              open.span.start,
-              close.span.end,
-              open.span.line,
-              open.span.col,
-            )
-            PipelineExpr(first_stages, span)
-          }
-        }
-      }
-      self.leave_depth()
-      out
+      ignore(self.advance())
+      let inner = self.parse_spanset_logic()
+      ignore(self.expect(RParen, "`)` to close grouped spanset expression"))
+      inner
     }
     _ =>
       raise self.error_at(
@@ -766,8 +674,53 @@ fn Parser::parse_spanset_primary(
 }
 
 ///|
+/// Parses `( <pipeline> )` or a parenthesized combination of such pipelines.
+fn Parser::parse_wrapped_pipeline(
+  self : Parser,
+) -> @ast.SpansetExpr raise ParseError {
+  let open = self.expect(LParen, "`(` to open a spanset pipeline")
+  if self.peek().kind == LParen && self.paren_wraps_pipeline(self.pos) {
+    let saved = self.pos
+    let nested : Result[@ast.SpansetExpr, ParseError] = Ok(
+      self.parse_pipeline_logic(),
+    ) catch {
+      e => Err(e)
+    }
+    match nested {
+      Ok(expr) if self.peek().kind == RParen => {
+        ignore(self.advance())
+        return expr
+      }
+      _ => self.pos = saved
+    }
+  }
+  let stages : Array[@ast.PipelineStage] = []
+  match self.peek().kind {
+    LBrace => stages.push(SpansetStage(self.parse_spanset_logic(), open.span))
+    Ident("coalesce") =>
+      raise self.error_at(
+        self.peek().span,
+        "Pipeline cannot start with `coalesce()`",
+      )
+    _ => stages.push(self.parse_non_metrics_stage())
+  }
+  while self.peek().kind == Pipe {
+    ignore(self.advance())
+    stages.push(self.parse_non_metrics_stage())
+  }
+  let close = self.expect(RParen, "`)` to close grouped spanset pipeline")
+  let span = @lexer.SourceSpan::new(
+    open.span.start,
+    close.span.end,
+    open.span.line,
+    open.span.col,
+  )
+  PipelineExpr(stages, span)
+}
+
+///|
 /// Parses field logical `&&` and `||` at equal precedence, left-associatively
-/// (matching the TraceQL v2 `%left AND OR` grammar).
+/// (matching the TraceQL `%left AND OR` grammar).
 fn Parser::parse_field_logic(self : Parser) -> @ast.FieldExpr raise ParseError {
   let mut left = self.parse_field_cmp()
   while true {
@@ -804,65 +757,55 @@ fn token_to_cmp_op(kind : @lexer.TokenKind) -> @ast.BinaryOp? {
 }
 
 ///|
-fn Parser::parse_field_cmp(self : Parser) -> @ast.FieldExpr raise ParseError {
-  let mut left : @ast.FieldExpr = if self.peek().kind == NilLit {
-    let nil_tok = self.advance()
-    match self.peek().kind {
-      Eq => {
-        ignore(self.advance())
-        if self.peek().kind == NilLit {
-          ignore(self.advance())
-          Binary(Eq, Literal(Nil), Literal(Nil))
-        } else {
-          raise self.error_at(
-            nil_tok.span,
-            "`nil` cannot be compared with `=` (use `!= nil`, `nil = nil`, or `nil != nil`)",
-          )
-        }
-      }
-      NotEq => {
-        ignore(self.advance())
-        if self.peek().kind == NilLit {
-          ignore(self.advance())
-          Binary(NotEq, Literal(Nil), Literal(Nil))
-        } else {
-          let right = self.parse_field_add()
-          Binary(NotEq, Literal(Nil), right)
-        }
-      }
-      _ =>
-        raise self.error_at(
-          nil_tok.span,
-          "Unexpected `nil` literal (use `!= nil` for existence checks)",
-        )
-    }
-  } else {
-    self.parse_field_add()
+/// Parses the left operand of a comparison chain. `nil` may only open one as
+/// `nil != x`, `nil = nil` or `nil != nil`; the first form reads as `x != nil`.
+fn Parser::parse_cmp_head(self : Parser) -> @ast.FieldExpr raise ParseError {
+  if self.peek().kind != NilLit {
+    return self.parse_field_add()
   }
+  let nil_tok = self.advance()
+  let op_tok = self.advance()
+  let next_is_nil = self.peek().kind == NilLit
+  match op_tok.kind {
+    Eq if next_is_nil => {
+      ignore(self.advance())
+      Binary(Eq, Literal(Nil), Literal(Nil))
+    }
+    NotEq =>
+      if next_is_nil {
+        ignore(self.advance())
+        Binary(NotEq, Literal(Nil), Literal(Nil))
+      } else {
+        Binary(NotEq, self.parse_field_add(), Literal(Nil))
+      }
+    _ =>
+      raise self.error_at(
+        nil_tok.span,
+        "`nil` is only allowed in existence checks (use `!= nil`)",
+      )
+  }
+}
+
+///|
+fn Parser::parse_field_cmp(self : Parser) -> @ast.FieldExpr raise ParseError {
+  let mut left = self.parse_cmp_head()
   while true {
-    match token_to_cmp_op(self.peek().kind) {
-      Some(NotEq) => {
-        ignore(self.advance())
-        if self.peek().kind == NilLit {
-          ignore(self.advance())
-          left = Binary(NotEq, left, Literal(Nil))
-        } else {
-          let right = self.parse_field_add()
-          left = Binary(NotEq, left, right)
-        }
-      }
-      Some(op) => {
-        ignore(self.advance())
-        if self.peek().kind == NilLit {
-          raise self.error_at(
-            self.peek().span,
-            "`nil` cannot be used with `\{@ast.format_binary_op(op)}` (use `!= nil` or `!(.attr != nil)`)",
-          )
-        }
-        let right = self.parse_field_add()
-        left = Binary(op, left, right)
-      }
+    let op = match token_to_cmp_op(self.peek().kind) {
+      Some(op) => op
       None => break
+    }
+    ignore(self.advance())
+    if self.peek().kind == NilLit {
+      if op != NotEq {
+        raise self.error_at(
+          self.peek().span,
+          "`nil` cannot be used with `\{@ast.format_binary_op(op)}` (use `!= nil` or `!(.attr != nil)`)",
+        )
+      }
+      ignore(self.advance())
+      left = Binary(NotEq, left, Literal(Nil))
+    } else {
+      left = Binary(op, left, self.parse_field_add())
     }
   }
   left
@@ -889,20 +832,20 @@ fn Parser::parse_field_add(self : Parser) -> @ast.FieldExpr raise ParseError {
 
 ///|
 fn Parser::parse_field_mul(self : Parser) -> @ast.FieldExpr raise ParseError {
-  let mut left = self.parse_field_unary()
+  let mut left = self.parse_field_factor()
   while true {
     match self.peek().kind {
       Star => {
         ignore(self.advance())
-        left = Binary(Mul, left, self.parse_field_unary())
+        left = Binary(Mul, left, self.parse_field_factor())
       }
       Slash => {
         ignore(self.advance())
-        left = Binary(Div, left, self.parse_field_unary())
+        left = Binary(Div, left, self.parse_field_factor())
       }
       Percent => {
         ignore(self.advance())
-        left = Binary(Mod, left, self.parse_field_unary())
+        left = Binary(Mod, left, self.parse_field_factor())
       }
       _ => break
     }
@@ -911,39 +854,27 @@ fn Parser::parse_field_mul(self : Parser) -> @ast.FieldExpr raise ParseError {
 }
 
 ///|
-/// Exponentiation binds tighter than unary `-` (`-2 ^ 2` parses as `-(2 ^ 2) = -4`,
-/// matching Grafana Tempo v2.9.5), while the exponent allows unary signs (`2 ^ -1 = 0.5`).
-fn Parser::parse_field_unary(self : Parser) -> @ast.FieldExpr raise ParseError {
+/// Parses an operand of `*`, `/` or `%`. A sign or `!` takes the whole product
+/// that follows it: `-2 * .n` is `-(2 * .n)`, while `-2 + .n` is `(-2) + .n`.
+fn Parser::parse_field_factor(self : Parser) -> @ast.FieldExpr raise ParseError {
   match self.peek().kind {
     Bang => {
-      let tok = self.advance()
-      self.enter_depth(tok.span)
-      let res : @ast.FieldExpr = Unary(Not, self.parse_field_unary())
-      self.leave_depth()
-      res
+      ignore(self.advance())
+      Unary(Not, self.parse_field_mul())
     }
     Minus => {
-      let tok = self.advance()
-      self.enter_depth(tok.span)
-      let res : @ast.FieldExpr = Unary(Neg, self.parse_field_unary())
-      self.leave_depth()
-      res
+      ignore(self.advance())
+      Unary(Neg, self.parse_field_mul())
     }
-    _ => self.parse_field_pow()
-  }
-}
-
-///|
-fn Parser::parse_field_pow(self : Parser) -> @ast.FieldExpr raise ParseError {
-  let base = self.parse_field_primary()
-  if self.peek().kind == Caret {
-    let tok = self.advance()
-    self.enter_depth(tok.span)
-    let exp = self.parse_field_unary()
-    self.leave_depth()
-    Binary(Pow, base, exp)
-  } else {
-    base
+    _ => {
+      let base = self.parse_field_primary()
+      if self.peek().kind == Caret {
+        ignore(self.advance())
+        Binary(Pow, base, self.parse_field_factor())
+      } else {
+        base
+      }
+    }
   }
 }
 
@@ -974,11 +905,9 @@ fn Parser::parse_field_primary(
       Literal(Bool(b))
     }
     LParen => {
-      let open = self.advance()
-      self.enter_depth(open.span)
+      ignore(self.advance())
       let inner = self.parse_field_logic()
       ignore(self.expect(RParen, "`)` to close parenthesized expression"))
-      self.leave_depth()
       inner
     }
     Ident(word) =>
@@ -1077,55 +1006,6 @@ fn Parser::parse_literal_value(
       Bool(b)
     }
     _ => raise self.error_at(tok.span, "Expected literal value")
-  }
-}
-
-///|
-fn Parser::parse_numeric_scalar_literal(
-  self : Parser,
-) -> @model.AttrValue raise ParseError {
-  let tok = self.peek()
-  match tok.kind {
-    Minus => {
-      ignore(self.advance())
-      let next = self.peek()
-      match next.kind {
-        IntLit(i) => {
-          ignore(self.advance())
-          Int(-i)
-        }
-        FloatLit(f) => {
-          ignore(self.advance())
-          Float(-f)
-        }
-        DurationLit(ns) => {
-          ignore(self.advance())
-          Duration(-ns)
-        }
-        _ =>
-          raise self.error_at(
-            next.span,
-            "Expected number or duration after `-`",
-          )
-      }
-    }
-    IntLit(i) => {
-      ignore(self.advance())
-      Int(i)
-    }
-    FloatLit(f) => {
-      ignore(self.advance())
-      Float(f)
-    }
-    DurationLit(ns) => {
-      ignore(self.advance())
-      Duration(ns)
-    }
-    _ =>
-      raise self.error_at(
-        tok.span,
-        "Expected numeric or duration literal in scalar filter",
-      )
   }
 }
 
@@ -1340,7 +1220,7 @@ fn Parser::parse_scalar_primary(
       AggregateExpr(func, expr_opt)
     }
     IntLit(_) | FloatLit(_) | DurationLit(_) | Minus if !allow_pipeline =>
-      ScalarLiteral(self.parse_numeric_scalar_literal())
+      ScalarLiteral(self.parse_literal_value())
     _ =>
       if allow_pipeline {
         raise self.error_at(
@@ -1348,10 +1228,7 @@ fn Parser::parse_scalar_primary(
           "Expected parenthesized scalar pipeline expression",
         )
       } else {
-        raise self.error_at(
-          tok.span,
-          "Expected aggregate or numeric/duration scalar",
-        )
+        raise self.error_at(tok.span, "Expected aggregate or numeric scalar")
       }
   }
 }
@@ -1368,6 +1245,19 @@ fn Parser::parse_scalar_filter_stage(
 }
 
 ///|
+/// Parses a filter whose left side starts with `(`: either a grouped scalar
+/// (`(count()) > 1`) or a scalar pipeline (`({} | count()) > 1`).
+fn Parser::parse_scalar_filter_or_pipeline_scalar(
+  self : Parser,
+) -> @ast.PipelineStage raise ParseError {
+  if self.first_token_inside_parens() == LBrace {
+    self.parse_scalar_pipeline_filter_stage()
+  } else {
+    self.parse_scalar_filter_stage()
+  }
+}
+
+///|
 fn Parser::parse_scalar_pipeline_filter_stage(
   self : Parser,
 ) -> @ast.PipelineStage raise ParseError {
@@ -1376,7 +1266,7 @@ fn Parser::parse_scalar_pipeline_filter_stage(
   let cmp = self.parse_agg_cmp_op()
   let rhs = match self.peek().kind {
     LParen => self.parse_scalar_add(true)
-    _ => ScalarLiteral(self.parse_numeric_scalar_literal())
+    _ => ScalarLiteral(self.parse_literal_value())
   }
   ScalarFilter(cmp, lhs, rhs, start_span)
 }
@@ -1414,6 +1304,8 @@ fn Parser::parse_non_metrics_stage(
 ) -> @ast.PipelineStage raise ParseError {
   let tok = self.peek()
   match tok.kind {
+    LParen if self.first_token_inside_parens() != LBrace =>
+      self.parse_scalar_filter_stage()
     LBrace | LParen => {
       let expr = self.parse_spanset_logic()
       SpansetStage(expr, tok.span)
@@ -1534,21 +1426,15 @@ fn Parser::parse_metrics_first_stage(
       ignore(self.expect(Comma, "`,` between attribute and quantile value"))
       let quantiles : Array[Double] = []
       while true {
-        let sign = if self.peek().kind == Minus {
-          ignore(self.advance())
-          -1.0
-        } else {
-          1.0
-        }
         let q_tok = self.peek()
         let q = match q_tok.kind {
           FloatLit(f) => {
             ignore(self.advance())
-            sign * f
+            f
           }
           IntLit(i) => {
             ignore(self.advance())
-            sign * i.to_double()
+            i.to_double()
           }
           _ =>
             raise self.error_at(
@@ -1580,7 +1466,7 @@ fn Parser::parse_metrics_first_stage(
         match n_tok.kind {
           IntLit(n) => {
             ignore(self.advance())
-            top_n = n.to_int()
+            top_n = clamp_to_int32(n)
           }
           _ =>
             raise self.error_at(
@@ -1631,6 +1517,15 @@ fn Parser::parse_metrics_first_stage(
 }
 
 ///|
+fn clamp_to_int32(n : Int64) -> Int32 {
+  if n > 2147483647L {
+    2147483647
+  } else {
+    n.to_int()
+  }
+}
+
+///|
 fn Parser::parse_metrics_second_stage(
   self : Parser,
 ) -> @ast.PipelineStage raise ParseError {
@@ -1651,7 +1546,7 @@ fn Parser::parse_metrics_second_stage(
   let limit = match lim_tok.kind {
     IntLit(n) => {
       ignore(self.advance())
-      n.to_int()
+      clamp_to_int32(n)
     }
     _ =>
       raise self.error_at(

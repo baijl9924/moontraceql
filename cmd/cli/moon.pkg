@@ -1,10 +1,7 @@
 import {
   "moonbitlang/core/async/fs",
   "moonbitlang/core/env",
-  "baijl9924/moontraceql" @tql,
-  "baijl9924/moontraceql/engine",
-  "baijl9924/moontraceql/linter",
-  "baijl9924/moontraceql/model",
+  "baijl9924/moontraceql/cmd/command",
 }
 
 supported_targets = "-all+native+wasm"

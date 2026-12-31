@@ -1,42 +1,41 @@
-# MoonTraceQL Benchmarks
+# Benchmarks
 
-All measurements below were collected with `moon bench --release` against [bench_test.mbt](./bench_test.mbt) on a single host without concurrent workloads.
-
-## Test Environment
-
-- OS / Architecture: Linux `6.1.0-10-amd64` x86_64
-- CPU: 8 vCPU (`Intel(R) Xeon(R) CPU E5-2696 v4 @ 2.20GHz`)
-- MoonBit Toolchain: `moon 0.1.20261218 (6ec65ea)`, `moonc v1.0.0-rc3+59b6157b9`
-- Node.js (JS target): `v22.23.5`
-- Version / Schema: `v0.3.0` (lossless OTLP `int64` parsing, unified `parse -> lint -> eval`, `CompiledQuery` plan and regex reuse, linear `O(N)` structural joins, and Tempo `v2.9.5` Log2 quantile bucketing)
-
-## Reproduce Locally
+`bench_test.mbt` measures complete calls of the public API: `execute` parses, checks
+and evaluates the query.
 
 ```bash
-moon bench --release --target native --package baijl9924/moontraceql -f bench_test.mbt
-moon bench --release --target js --package baijl9924/moontraceql -f bench_test.mbt
+moon bench --release --target wasm-gc -p baijl9924/moontraceql -f bench_test.mbt
+moon bench --release --target js -p baijl9924/moontraceql -f bench_test.mbt
+moon bench --release --target native -p baijl9924/moontraceql -f bench_test.mbt
 ```
 
-## Measured Results (Release Mode, Mean +/- Sigma and Min..Max Range)
+Version 0.3.0, mean ± standard deviation, one run without other load:
 
-| Benchmark | Dataset Shape | Native Mean (Range) | JS Mean (Range) |
+| Benchmark | Input | Wasm GC (moonrun) | JavaScript (Node.js) |
 | :--- | :--- | ---: | ---: |
-| OTLP NDJSON parse + iterative Euler-tour index | 5 traces / 21 spans (4 NDJSON lines, lossless int64) | 634.01 us +/- 145.01 us (486.01 us..907.68 us) | 1.36 ms +/- 188.05 us (1.19 ms..1.71 ms) |
-| Structural `>>` descendant query | 10 traces / 1,020 spans (depth 4, 4 error leaves) | 517.74 us +/- 43.42 us (464.02 us..586.13 us) | 1.28 ms +/- 203.21 us (1.02 ms..1.65 ms) |
-| Wide structural `>>` (`{name="leaf"} >> {name="leaf"}`) | 1 star tree / 4,097 spans (4,096 leaves, 0 matches) | 1.21 ms +/- 156.69 us (1.04 ms..1.42 ms) | 2.00 ms +/- 138.34 us (1.85 ms..2.22 ms) |
-| Snapshot `quantile_over_time(duration, 0.95)` by service | 10 traces / 1,020 spans (4 service groups, Tempo Log2 quantile) | 2.65 ms +/- 194.10 us (2.35 ms..2.96 ms) | 5.94 ms +/- 604.38 us (5.19 ms..6.80 ms) |
-| `CompiledQuery` reuse (pre-compiled regex + plan) | 10 traces / 1,020 spans (2 regex filters + `>>` join) | 3.59 ms +/- 40.20 us (3.53 ms..3.65 ms) | 6.57 ms +/- 1.46 ms (5.32 ms..9.53 ms) |
-| Critical-path bottleneck analysis (`O(k log k)` sweep) | 1 trace / 102 spans (depth 4) | 60.94 us +/- 8.44 us (51.31 us..77.64 us) | 119.50 us +/- 5.28 us (111.86 us..127.18 us) |
-| Thompson NFA `(a?){25}a{25}` on `a^25` | 25-char pathological backtracking pattern | 60.89 us +/- 2.56 us (57.05 us..64.49 us) | 76.39 us +/- 7.41 us (68.06 us..88.54 us) |
+| Parse and index | 21 spans as Collector NDJSON | 231 ± 42 µs | 235 ± 6 µs |
+| `>>` between two services | 10 traces, 1,020 spans | 0.94 ± 0.05 ms | 1.58 ± 0.07 ms |
+| `>>` in a star | 1 trace, 4,096 siblings, no match | 1.03 ± 0.02 ms | 1.80 ± 0.19 ms |
+| `quantile_over_time … by (…)` | 10 traces, 1,020 spans | 1.17 ± 0.26 ms | 1.19 ± 0.08 ms |
+| Critical path | 1 trace, 102 spans | 20.8 ± 1.6 µs | 27.9 ± 0.4 µs |
+| Regular expression `(a?){25}a{25}` | 25 characters | 13.3 ± 2.8 µs | 20.6 ± 0.3 µs |
 
-## Optimization Notes
+Host: Linux x86-64, 2 vCPU Intel Xeon at 2.30 GHz, moonc `v1.0.0-rc3+59b6157b9`,
+Node.js 22.24. Native was not measured on this host. The figures published with 0.2.0
+came from another machine and an engine that did not model Tempo's fetching, so they
+are not comparable.
 
-### Linear `O(N)` Structural Joins (`v0.2.0` -> `v0.3.0`)
+## Growth
 
-Before `v0.2.0`, structural joins (`>>`, `>`, `<<`, `<`, `~` and negated forms) checked candidate `(lhs, rhs)` pairs in nested loops. On a 4,096-leaf star tree running `{ name = "leaf" } >> { name = "leaf" }` (16.7M leaf pairs, empty result), JS evaluation took ~210 ms quadratically.
+The star and the chain are the shapes that make a naive join quadratic. Time for a
+query through the JavaScript bundle, including the JSON answer, median of three:
 
-Replacing pairwise loops with precomputed `dfs_order` Euler sweeps (`compute_has_ancestor` / `compute_has_descendant`), `parent_index` direct lookups (`>` / `<`), and parent-bucket counters (`~`) brought the 4,096-leaf star-tree workload down to `1.21 ms` (Native) and `2.00 ms` (JS) in `moon bench --release`, and `10.14 ms` median end-to-end JSON bridge evaluation in `scripts/verify_conformance.mjs`.
+| Query | 4,096 spans | 16,384 spans |
+| :--- | ---: | ---: |
+| Star, `{ name = "leaf" } >> { name = "leaf" }` | 9 ms | 19 ms |
+| Star, `{ name = "leaf" } ~ { name = "leaf" }` | 204 ms | 716 ms |
+| Chain, `{ name = "n0" } >> { name = "n1" }` | 122 ms | 531 ms |
+| Chain, `{} &>> {}` | 105 ms | 550 ms |
 
-### Tempo Log2 Bucket Quantiles and `CompiledQuery` Plan Reuse (`v0.3.0`)
-
-Switching `quantile_over_time` to Tempo `v2.9.5` power-of-2 Log2 bucketing reduced 1,020-span P95 latency from `4.28 ms` to `2.65 ms` on Native and `9.96 ms` to `5.94 ms` on JS. For workloads executing the same regex-heavy query across many batches or stores, `compile_query` + `execute_compiled` parses the query, validates it, builds the pipeline plan, and compiles all literal Thompson NFA regexes once up front.
+The lower rows match thousands of spans, and most of their time goes into writing
+those as JSON.

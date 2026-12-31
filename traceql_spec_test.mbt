@@ -1,11 +1,11 @@
 ///|
-/// Original MoonTraceQL TraceQL v2 specification test suite.
+/// Original MoonTraceQL TraceQL specification test suite.
 /// Covers grammar parsing, canonical formatting idempotence, static validation,
 /// spanset pipeline evaluation, OTLP arrayValue matching, two-stage metrics,
 /// query hints, and RE2-compatible Thompson NFA regular expressions.
 
 ///|
-test "traceql v2 spec: valid query families parse, validate, and format idempotently" {
+test "spec: valid query families parse, validate, and format idempotently" {
   let valid_queries : Array[String] = [
     // Boolean, numeric, duration, string, and attribute predicates
     "{ true }", "{ !false }", "{ span.http.method = \"POST\" && span.http.status_code >= 500 }",
@@ -38,7 +38,7 @@ test "traceql v2 spec: valid query families parse, validate, and format idempote
      "select(resource.service.name, span:name, span:duration)", "{ status = error } | select(span:id, span:parentID, nestedSetParent)",
     "by(resource.service.name) | count() >= 2", "{ span.http.status_code >= 400 } | by(span.http.status_code / 100) | coalesce()",
     "{ span.retries != nil } | max(span.retries * 2 + 1) >= 5", "{ duration > 0s } | avg(duration) < 2s | min(duration) >= 1ms | sum(duration) <= 30s",
-    "max(duration) > 500ms | { status = error }", "({ status = error } | count()) + ({ status = ok } | count()) >= 2",
+    "max(duration) > 500ms | { status = error }",
     // Two-stage TraceQL metrics and trailing query hints
      "{} | rate() by (resource.service.name)", "{ status = error } | count_over_time() by (resource.service.name, span:name) with (sample = 0.25)",
     "{} | avg_over_time(span:duration) by (span.http.route) | topk(5)", "{} | min_over_time(span:duration) by (resource.service.name) | bottomk(3)",
@@ -71,7 +71,7 @@ test "traceql v2 spec: valid query families parse, validate, and format idempote
 }
 
 ///|
-test "traceql v2 spec: parser grammar rejection matrix by layer" {
+test "spec: parser grammar rejection matrix by layer" {
   let rejected_grammar : Array[(String, String)] = [
     // Layer 1: second-stage metrics ranking syntax
     ("ranking-without-first-stage", "{} | topk(3)"),
@@ -123,7 +123,7 @@ test "traceql v2 spec: parser grammar rejection matrix by layer" {
 }
 
 ///|
-test "traceql v2 spec: linter operator-by-type static validation matrix" {
+test "spec: linter operator-by-type static validation matrix" {
   // Programmatic matrix: incompatible binary comparisons across typed intrinsics
   let matrix_queries : Array[(String, String)] = []
   let ordered_ops = ["<", "<=", ">", ">="]
@@ -208,7 +208,7 @@ test "traceql v2 spec: linter operator-by-type static validation matrix" {
 }
 
 ///|
-test "traceql v2 spec: unified spanset && / ||, multi-level by, coalesce, and pipelines" {
+test "spec: unified spanset && / ||, multi-level by, coalesce, and pipelines" {
   let store = @model.TraceStore::new()
   store.add_spans([
     @model.Span::new(
@@ -321,7 +321,7 @@ test "traceql v2 spec: unified spanset && / ||, multi-level by, coalesce, and pi
   // Structural join on grouped spansets requires coalesce()
   let multi_err : Result[@engine.EvalOutput, @moontraceql.QueryError] = Ok(
     @moontraceql.execute(
-      store, "({ trace:id = \"tr-pipe-1\" } | by(span.zone)) >> { name = \"auth.verify\" }",
+      store, "({ trace:id = \"tr-pipe-1\" } | by(span.zone)) >> ({ name = \"auth.verify\" })",
     ),
   ) catch {
     e => Err(e)
@@ -333,7 +333,7 @@ test "traceql v2 spec: unified spanset && / ||, multi-level by, coalesce, and pi
   }
   match
     @moontraceql.execute(
-      store, "({ trace:id = \"tr-pipe-1\" } | by(span.zone) | coalesce()) >> { name = \"auth.verify\" }",
+      store, "({ trace:id = \"tr-pipe-1\" } | by(span.zone) | coalesce()) >> ({ name = \"auth.verify\" })",
     ) {
     TraceResults(r) => {
       assert_eq(r.length(), 1)
@@ -362,7 +362,9 @@ test "traceql v2 spec: unified spanset && / ||, multi-level by, coalesce, and pi
   }
   match
     @moontraceql.execute(
-      store, "({ span.role = \"ingress\" } | count()) + ({ span.role = \"auth\" } | count()) = 2",
+      store,
+      "({ span.role = \"ingress\" } | count()) + ({ span.role = \"auth\" } | count()) = 2",
+      dialect=Extended,
     ) {
     TraceResults(r) => {
       assert_eq(r.length(), 1)
@@ -381,7 +383,7 @@ test "traceql v2 spec: unified spanset && / ||, multi-level by, coalesce, and pi
 }
 
 ///|
-test "traceql v2 spec: OTLP arrayValue forward and symmetric element matching" {
+test "spec: OTLP arrayValue forward and symmetric element matching" {
   let store = @model.TraceStore::new()
   store.add_spans([
     @model.Span::new(
@@ -451,17 +453,20 @@ test "traceql v2 spec: OTLP arrayValue forward and symmetric element matching" {
     TraceResults(r) => assert_eq(r[0].matched_span_ids, ["s-multi"])
     _ => fail("Expected symmetric string =")
   }
+  // `=~` is the exception: its pattern is always the right-hand side, so this
+  // asks whether "us-east-1" or "eu-west-1" as a pattern matches ".*-1"
   match @moontraceql.execute(store, "{ \".*-1\" =~ span.regions }") {
-    TraceResults(r) => assert_eq(r[0].matched_span_ids, ["s-multi", "s-single"])
-    _ => fail("Expected symmetric regex =~")
+    TraceResults(r) => assert_eq(r.length(), 0)
+    _ => fail("Expected no match with pattern and subject swapped")
   }
+  // Tempo looks spans up as if the operator were not mirrored (lint W008)
   match @moontraceql.execute(store, "{ 3 > span.shards }") {
+    TraceResults(r) => assert_eq(r.length(), 0)
+    _ => fail("Expected no match for 3 > span.shards")
+  }
+  match @moontraceql.execute(store, "{ 3 > span.shards }", dialect=Extended) {
     TraceResults(r) => assert_eq(r[0].matched_span_ids, ["s-multi"])
     _ => fail("Expected symmetric 3 > span.shards")
-  }
-  match @moontraceql.execute(store, "{ 2.5 <= span.weights }") {
-    TraceResults(r) => assert_eq(r[0].matched_span_ids, ["s-multi", "s-single"])
-    _ => fail("Expected symmetric float <= match")
   }
 
   // Arithmetic on array attributes is rejected
@@ -470,11 +475,11 @@ test "traceql v2 spec: OTLP arrayValue forward and symmetric element matching" {
   ) catch {
     e => Err(e)
   }
-  assert_true(arith_err is Err(EvalFailure(InvalidQuery(_))))
+  assert_true(arith_err is Err(EvalFailure(RuntimeError(_))))
 }
 
 ///|
-test "traceql v2 spec: span:parentID, nestedSetParent, and nil literal semantics" {
+test "spec: span:parentID, nestedSetParent, and nil literal semantics" {
   let store = @moontraceql.parse_otlp_auto(
     @moontraceql.extended_otlp_ndjson_dataset(),
   )
@@ -512,7 +517,7 @@ test "traceql v2 spec: span:parentID, nestedSetParent, and nil literal semantics
 }
 
 ///|
-test "traceql v2 spec: missing attribute != returns false and &&/|| are equal-precedence left-associative" {
+test "spec: missing attribute != returns false and &&/|| are equal-precedence left-associative" {
   let ext = @moontraceql.parse_otlp_auto(
     @moontraceql.extended_otlp_ndjson_dataset(),
   )
@@ -627,7 +632,7 @@ test "traceql v2 spec: missing attribute != returns false and &&/|| are equal-pr
 }
 
 ///|
-test "traceql v2 spec: metrics topk, bottomk, compare, and with(...) query hints" {
+test "spec: metrics topk, bottomk, compare, and with(...) query hints" {
   let store = @moontraceql.parse_otlp_auto(
     @moontraceql.extended_otlp_ndjson_dataset(),
   )
@@ -640,8 +645,8 @@ test "traceql v2 spec: metrics topk, bottomk, compare, and with(...) query hints
     MetricResults(m) => {
       assert_eq(m.series.length(), 2)
       assert_true(m.series[0].value.unwrap() >= m.series[1].value.unwrap())
-      assert_eq(m.series[0].labels[0].1, "agent-orchestrator")
-      assert_eq(m.series[1].labels[0].1, "mcp-search-server")
+      assert_eq(m.series[0].labels[0].1, Str("agent-orchestrator"))
+      assert_eq(m.series[1].labels[0].1, Str("mcp-search-server"))
       assert_eq(m.series[0].value, Some(7.0))
       assert_eq(m.series[1].value, Some(5.0))
     }
@@ -685,13 +690,13 @@ test "traceql v2 spec: metrics topk, bottomk, compare, and with(...) query hints
       let mut has_selection_total = false
       for i = 0; i < m.series.length(); i = i + 1 {
         let meta = m.series[i].labels[0].1
-        if meta == "baseline" {
+        if meta == Str("baseline") {
           has_baseline = true
-        } else if meta == "selection" {
+        } else if meta == Str("selection") {
           has_selection = true
-        } else if meta == "baseline_total" {
+        } else if meta == Str("baseline_total") {
           has_baseline_total = true
-        } else if meta == "selection_total" {
+        } else if meta == Str("selection_total") {
           has_selection_total = true
         }
       }
@@ -771,7 +776,7 @@ test "traceql v2 spec: metrics topk, bottomk, compare, and with(...) query hints
 }
 
 ///|
-test "traceql v2 spec: RE2-compatible Thompson NFA flags, boundaries, POSIX, and Unicode" {
+test "spec: RE2-compatible Thompson NFA flags, boundaries, POSIX, and Unicode" {
   let r_dot = @regex.Regex::compile("(?s)a.b")
   assert_true(r_dot.is_full_match("a\nb"))
   let r_nodot = @regex.Regex::compile("(?s)a(?-s:.)b")
@@ -810,7 +815,7 @@ test "traceql v2 spec: RE2-compatible Thompson NFA flags, boundaries, POSIX, and
 }
 
 ///|
-test "traceql v2 spec: float format execution invariance, runtime type checks, strict bools, leading-dot floats, and search sample" {
+test "spec: float format execution invariance, runtime type checks, strict bools, leading-dot floats, and search sample" {
   let ext = @moontraceql.parse_otlp_auto(
     @moontraceql.extended_otlp_ndjson_dataset(),
   )

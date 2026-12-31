@@ -2,11 +2,11 @@ import * as engine from "./moontraceql_engine.js";
 
 const I18N = {
   en: {
-    subtitle: "Pure-MoonBit Grafana Tempo v2.9.5 TraceQL Engine (Client-Side JS Build)",
+    subtitle: "Pure-MoonBit OpenTelemetry TraceQL Engine (Client-Side JS Build)",
     engineReady: "MoonBit JS Engine Ready",
     heroTitle: "Interactive TraceQL Playground",
     heroDesc:
-      "Run Grafana Tempo v2.9.5 compatible TraceQL queries over OpenTelemetry, Jaeger, and Zipkin traces, with static performance linting, critical-path waterfall analysis, latency diffing, and bounded Thompson NFA regex benchmarks directly in your browser. Zero backend, zero external dependencies.",
+      "Run TraceQL on your own traces and get the answer Grafana Tempo v2.9.5 would give, with warnings about queries that Tempo reads differently than they look. Waterfall, critical path and trace diff included. Everything runs in this page; no trace leaves your browser.",
     kpiTraces: "Traces",
     kpiSpans: "Spans",
     kpiServices: "Services",
@@ -19,11 +19,13 @@ const I18N = {
     copyFailed: "Copy failed",
     btnFormat: "Format",
     btnRun: "Run Query",
-    strictTempo: "Strict Tempo v2.9.5",
     btnOpenWaterfall: "Open Waterfall",
     queryLabel: "TraceQL Expression",
     queryHint:
-      "Press Ctrl/Cmd + Enter to execute. Full Grafana Tempo v2.9.5 TraceQL compatibility: 20 intrinsics, 6 attribute scopes, unquoted slash/operator keys, (?s) regex, 15 structural operators, spanset &&/||/by/coalesce pipelines, Log2 metrics in seconds, compare/topk/bottomk, and with(...) hints. Toggle Strict Tempo v2.9.5 to reject optional extensions (parent, childCount, scalar pipelines) with E007.",
+      "Press Ctrl/Cmd + Enter to run. The Tempo dialect accepts, rejects and answers queries as Tempo v2.9.5 does. The extended dialect evaluates every span literally and adds parent.*, childCount and arithmetic between aggregates.",
+    dialectLabel: "Dialect",
+    literalNote: (tempo, literal) =>
+      `Read literally, this query matches ${literal} span(s); Tempo v2.9.5 returns ${tempo}. The warnings below say why.`,
     tabResults: "Results & Linter",
     tabWaterfall: "Waterfall & Critical Path",
     tabDiff: "Trace Latency Diff",
@@ -97,11 +99,11 @@ const I18N = {
       `Snapshot metric ${name} produced ${seriesCount} series.`,
   },
   zh: {
-    subtitle: "纯 MoonBit Grafana Tempo v2.9.5 TraceQL 引擎（浏览器端编译实跑）",
+    subtitle: "纯 MoonBit OpenTelemetry TraceQL 引擎（浏览器端编译实跑）",
     engineReady: "MoonBit JS 引擎已就绪",
     heroTitle: "MoonTraceQL 交互式在线演练场",
     heroDesc:
-      "直接在浏览器中运行 MoonBit 编译生成的 Grafana Tempo v2.9.5 兼容 TraceQL 查询引擎、静态性能 Linter、关键路径瀑布图、双链路延迟 Diff 与有界 Thompson NFA 正则实测。零后端、零外部依赖。",
+      "在自己的链路数据上运行 TraceQL，得到与 Grafana Tempo v2.9.5 相同的结果；遇到 Tempo 的实际行为与字面含义不一致的写法会给出警告。附带瀑布图、关键路径与双链路对比。全部在本页面内计算，数据不会离开浏览器。",
     kpiTraces: "链路数",
     kpiSpans: "Span 数",
     kpiServices: "服务数",
@@ -114,11 +116,13 @@ const I18N = {
     copyFailed: "复制失败",
     btnFormat: "规范格式化",
     btnRun: "运行查询",
-    strictTempo: "严格 Tempo v2.9.5",
     btnOpenWaterfall: "定位到瀑布图",
     queryLabel: "TraceQL 查询表达式",
     queryHint:
-      "按 Ctrl/Cmd + Enter 执行。完整兼容 Grafana Tempo v2.9.5 TraceQL：20 个内置字段、6 种属性作用域、无引号斜杠/运算字符属性名、(?s) 正则、15 种结构算子、spanset &&/||/by/coalesce 管道、秒单位 Log2 直方图与分位指标、compare/topk/bottomk 与 with(...) 提示。勾选“严格 Tempo v2.9.5”可用 E007 拦截扩展语法。",
+      "按 Ctrl/Cmd + Enter 执行。Tempo 方言在接受、拒绝与求值上都与 Tempo v2.9.5 一致；扩展方言按字面对每个 Span 求值，并增加 parent.*、childCount 与聚合之间的算术。",
+    dialectLabel: "方言",
+    literalNote: (tempo, literal) =>
+      `按字面理解，这条查询命中 ${literal} 个 Span；Tempo v2.9.5 返回 ${tempo} 个。原因见下方警告。`,
     tabResults: "查询结果与静态检查",
     tabWaterfall: "瀑布图与关键路径",
     tabDiff: "双链路延迟 Diff",
@@ -168,7 +172,7 @@ const I18N = {
     emptyQueryErr: "查询表达式不能为空。",
     lintPassed: "静态检查通过：0 错误、0 警告。",
     lintBlockedBadge: "因静态错误中止执行",
-    lintBlockedBody: "存在静态错误（E001-E007），请修复后重新运行。",
+    lintBlockedBody: "存在静态错误，请修复后重新运行。",
     noMatches: "没有匹配到符合条件的链路。",
     diagUnit: (n) => `${n} 条诊断`,
     matchedMeta: (count, evalMs, totalMs) =>
@@ -228,9 +232,16 @@ const PRESETS = [
       '{ span:status = error } !<< { resource.service.name = "api-gateway" } | select(resource.service.name, span.http.status_code, span:duration)',
   },
   {
+    id: "tempo-trap",
+    labelEn: "Why does Tempo find nothing?",
+    labelZh: "为什么 Tempo 查不到？",
+    query: "{ !(span:status = ok) && 400 <= span.http.status_code } | select(name, span.http.status_code)",
+  },
+  {
     id: "event-parent",
-    labelEn: "Event + Parent Scope (ext)",
-    labelZh: "事件 + 父作用域（扩展）",
+    labelEn: "Event + Parent Scope (extended)",
+    labelZh: "事件 + 父作用域（扩展方言）",
+    dialect: "extended",
     query:
       '{ event:name = "exception" && parent.resource.service.name = "api-gateway" } | select(resource.service.name, event.exception.type, span.retries)',
   },
@@ -246,12 +257,6 @@ const PRESETS = [
     labelZh: "时间分桶趋势 (2s 步长)",
     query: "{} | count_over_time() by (span:status)",
     defaultStep: "2s",
-  },
-  {
-    id: "metrics-hist",
-    labelEn: "Tempo Log2 Histogram",
-    labelZh: "Tempo Log2 耗时直方图",
-    query: "{} | histogram_over_time(duration) by (resource.service.name)",
   },
   {
     id: "linter-demo",
@@ -270,13 +275,18 @@ const SERIES_COLORS = [
   "#0d9488",
 ];
 
+const STATUS_COLORS = { error: "#cf222e", ok: "#1a7f37", unset: "#6e7781" };
+
+const seriesColor = (series, index) =>
+  STATUS_COLORS[series.labels.find((l) => l.key === "status")?.value] ?? SERIES_COLORS[index % SERIES_COLORS.length];
+
 const state = {
   lang: "en",
   theme: "auto",
   otlpText: "",
   datasetKind: "otlp",
   strictOtlp: false,
-  strictTempo: false,
+  dialect: "tempo-2.9.5",
   metricStep: "",
   emptyPolicy: "auto",
   activePreset: "agent-guardrail",
@@ -397,6 +407,7 @@ function renderPresets() {
       state.activePreset = preset.id;
       document.getElementById("query-input").value = preset.query;
       state.metricStep = preset.defaultStep || "";
+      setDialect(preset.dialect);
       syncRangeControlsUI();
       updatePresetPressedState();
       runCurrentQuery();
@@ -470,6 +481,26 @@ function populateTraceSelectors(traces) {
   agentBtn.disabled = !(ids.includes("tr-agent-fast") && ids.includes("tr-agent-n-plus-one"));
 }
 
+function setDialect(dialect) {
+  state.dialect = dialect === "extended" ? "extended" : "tempo-2.9.5";
+  document.getElementById("dialect-select").value = state.dialect;
+}
+
+/** Root span of a trace. Tempo shows the same text while the root is missing. */
+function rootLabel(tr) {
+  const service = tr.root_service_name || "<root span not yet received>";
+  return tr.root_name ? `${service}:${tr.root_name}` : service;
+}
+
+/** Labels are ordered `{ key, value }` pairs, as in Tempo's responses. */
+function labelsText(labels, quote = "") {
+  return labels
+    .map(({ key, value }) =>
+      key === "__bucket" ? `≤ ${value}` : `${key}=${typeof value === "string" ? quote + value + quote : value}`,
+    )
+    .join(", ");
+}
+
 function syncRangeControlsUI() {
   const stepSel = document.getElementById("metric-step-select");
   const emptySel = document.getElementById("metric-empty-select");
@@ -488,6 +519,7 @@ function queryLooksLikeMetrics(q) {
 
 function clearExecutionOutputsOnError(stage, diags) {
   document.getElementById("finding-banner").hidden = true;
+  document.getElementById("literal-note").hidden = true;
   document.getElementById("range-controls").hidden = true;
   document.getElementById("kpi-latency").textContent = "-";
   state.matchedIdsByTrace = {};
@@ -721,7 +753,7 @@ function renderQueryOutput(analysis) {
           el("div", {}, [
             el("strong", { className: "mono", textContent: tr.trace_id }),
             el("span", {
-              textContent: `  ${tr.root_service_name}:${tr.root_name}  (${tr.trace_duration_formatted})`,
+              textContent: `  ${rootLabel(tr)}  (${tr.trace_duration_formatted})`,
             }),
           ]),
           el("div", { className: "toolbar-actions" }, [
@@ -776,11 +808,7 @@ function renderQueryOutput(analysis) {
 
     const barBox = el("div", { className: "cp-bars" });
     for (const s of result.series) {
-      const labelEntries = Object.entries(s.labels || {});
-      const labelText =
-        labelEntries.length === 0
-          ? "all spans"
-          : labelEntries.map(([k, v]) => `${k}=${v}`).join(", ");
+      const labelText = labelsText(s.labels) || "all spans";
       const hasVal = typeof s.value === "number" && Number.isFinite(s.value);
       const pct = hasVal ? Math.max(4, Math.min(100, (s.value / maxVal) * 100)) : 0;
       const fill = el("div", { className: "bar-fill bar-fill-accent" });
@@ -804,9 +832,7 @@ function renderQueryOutput(analysis) {
 
     const headers = ["Series Labels", "Value", "Numeric Samples", "Matched Spans"];
     const rowsData = result.series.map((s) => {
-      const lbls = Object.entries(s.labels || {})
-        .map(([k, v]) => `${k}="${v}"`)
-        .join(", ");
+      const lbls = labelsText(s.labels, '"');
       return [
         el("span", { className: "mono", textContent: lbls || "{}" }),
         el("span", {
@@ -825,22 +851,6 @@ function renderQueryOutput(analysis) {
         rowsData,
       ),
     );
-
-    const histSeries = result.series.filter((s) => s.buckets && s.buckets.length > 0);
-    for (let i = 0; i < histSeries.length; i += 1) {
-      const s = histSeries[i];
-      const bRows = s.buckets.map((b) => [b.le, String(b.count)]);
-      container.appendChild(
-        el("div", { className: "subpanel" }, [
-          makeResponsiveTable(
-            `caption-hist-${i}`,
-            `Tempo v2.9.5 Log2 Histogram Buckets (${s.formatted_value})`,
-            ["Power-of-2 Bucket Bound (s / value)", "Bucket Count"],
-            bRows,
-          ),
-        ]),
-      );
-    }
   } else if (result.kind === "range_metrics") {
     metaBadge.textContent = t("rangeMeta")(
       result.metric_name,
@@ -923,11 +933,7 @@ function renderQueryOutput(analysis) {
       svg.appendChild(lbl);
     }
 
-    const maxTickText = result.is_duration
-      ? maxVal >= 1
-        ? `${maxVal.toFixed(2)}s`
-        : `${(maxVal * 1000).toFixed(0)}ms`
-      : maxVal.toFixed(1);
+    const maxTickText = result.is_duration ? `${(maxVal * 1e3).toFixed(0)}ms` : maxVal.toFixed(1);
     const yTopLbl = document.createElementNS(svgNS, "text");
     yTopLbl.setAttribute("x", String(padL - 8));
     yTopLbl.setAttribute("y", String(padT + 6));
@@ -948,11 +954,8 @@ function renderQueryOutput(analysis) {
 
     for (let sIdx = 0; sIdx < result.series.length; sIdx += 1) {
       const s = result.series[sIdx];
-      const color = SERIES_COLORS[sIdx % SERIES_COLORS.length];
-      const lblText =
-        Object.entries(s.labels || {})
-          .map(([k, v]) => `${k}=${v}`)
-          .join(", ") || "all spans";
+      const color = seriesColor(s, sIdx);
+      const lblText = labelsText(s.labels) || "all spans";
       const dot = el("span", { className: "series-dot" });
       dot.style.backgroundColor = color;
       legend.appendChild(
@@ -1001,10 +1004,7 @@ function renderQueryOutput(analysis) {
     const headers = ["Series", "Bucket Offset", "Value", "Samples", "Matched Spans"];
     const rowsData = [];
     for (const s of result.series) {
-      const lblText =
-        Object.entries(s.labels || {})
-          .map(([k, v]) => `${k}="${v}"`)
-          .join(", ") || "{}";
+      const lblText = labelsText(s.labels, '"') || "{}";
       for (const pt of s.points) {
         rowsData.push([
           el("span", { className: "mono", textContent: lblText }),
@@ -1584,6 +1584,15 @@ function loadStoreFromText(text, strict = state.strictOtlp) {
   return true;
 }
 
+/** Tells when Tempo's answer differs from what the query literally asks for. */
+function renderExplanation(explanation) {
+  const note = document.getElementById("literal-note");
+  note.hidden = !explanation;
+  if (explanation) {
+    note.textContent = t("literalNote")(explanation.tempo_spans, explanation.literal_spans);
+  }
+}
+
 function runCurrentQuery() {
   const query = document.getElementById("query-input").value.trim();
   const errBanner = document.getElementById("error-banner");
@@ -1596,22 +1605,10 @@ function runCurrentQuery() {
   }
   const isMetrics = queryLooksLikeMetrics(query);
   const useRange = isMetrics && Boolean(state.metricStep);
+  const options = { dialect: state.dialect, strict: state.strictOtlp };
+  if (useRange) Object.assign(options, { step: state.metricStep, empty: state.emptyPolicy });
   const analysis = JSON.parse(
-    useRange
-      ? engine.analyze_range_query_options_json(
-          state.otlpText,
-          query,
-          state.metricStep,
-          state.emptyPolicy,
-          state.strictOtlp,
-          state.strictTempo,
-        )
-      : engine.analyze_query_options_json(
-          state.otlpText,
-          query,
-          state.strictOtlp,
-          state.strictTempo,
-        ),
+    engine.analyze_with_options_json(state.otlpText, query, JSON.stringify(options)),
   );
   if (!analysis.ok) {
     errBanner.textContent = analysis.error;
@@ -1632,6 +1629,7 @@ function runCurrentQuery() {
   renderDiagnostics(analysis.diagnostics || []);
   renderFindingBanner(analysis);
   renderQueryOutput(analysis);
+  renderExplanation(analysis.explanation);
 
   state.matchedIdsByTrace = {};
   state.waterfallCache = {};
@@ -1683,6 +1681,7 @@ function buildShareUrl() {
   if (state.datasetKind && state.datasetKind !== "otlp" && state.datasetKind !== "custom") {
     params.set("ds", state.datasetKind);
   }
+  if (state.dialect === "extended") params.set("dialect", state.dialect);
   if (state.metricStep) params.set("step", state.metricStep);
   if (state.metricStep && state.emptyPolicy && state.emptyPolicy !== "auto") {
     params.set("empty", state.emptyPolicy);
@@ -1795,6 +1794,7 @@ function hydrateFromHash() {
   const tab = params.get("tab");
 
   if (!ds && !q && !step && !empty && !trace && !tab) return false;
+  setDialect(params.get("dialect"));
 
   if (ds === "jaeger" || ds === "zipkin" || ds === "otlp") {
     loadSampleByKind(ds, q, ds === "jaeger" || ds === "zipkin");
@@ -1882,8 +1882,8 @@ function init() {
   });
 
   document.getElementById("btn-run").addEventListener("click", runCurrentQuery);
-  document.getElementById("strict-tempo-toggle").addEventListener("change", (ev) => {
-    state.strictTempo = ev.target.checked;
+  document.getElementById("dialect-select").addEventListener("change", (ev) => {
+    setDialect(ev.target.value);
     runCurrentQuery();
   });
   document.getElementById("metric-step-select").addEventListener("change", (ev) => {

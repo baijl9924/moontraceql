@@ -44,195 +44,88 @@ pub impl Show for Diagnostic with fn output(self, logger) {
 }
 
 ///|
-priv enum StaticType {
-  TDuration
-  TString
-  TStatus
-  TKind
-  TInt
-  TNumber
-  TBool
-  TNil
-  TParent
-  TUnknown
-}
-
-///|
-fn intrinsic_type(intr : @ast.Intrinsic) -> StaticType {
-  match intr {
-    Duration | TraceDuration | EventTimeSinceStart => TDuration
-    Name
-    | StatusMessage
-    | SpanId
-    | ParentId
-    | TraceId
-    | RootName
-    | RootServiceName
-    | EventName
-    | LinkTraceId
-    | LinkSpanId
-    | InstrumentationName
-    | InstrumentationVersion => TString
-    Status => TStatus
-    Kind => TKind
-    NestedSetLeft | NestedSetRight | NestedSetParent | ChildCount => TInt
-    Parent => TParent
+/// Type of a scalar expression between pipeline stages.
+fn scalar_expr_type(expr : @ast.ScalarExpr) -> @semantics.StaticType {
+  match expr {
+    ScalarLiteral(v) => @semantics.type_of_value(v)
+    AggregateExpr(Count, _) | ScalarPipeline(_, Count, _, _) => TInt
+    AggregateExpr(_, Some(fe)) | ScalarPipeline(_, _, Some(fe), _) =>
+      @semantics.type_of_expr(fe)
+    AggregateExpr(_, None) | ScalarPipeline(_, _, None, _) => TFloat
+    ScalarBinary(_, lhs, rhs) =>
+      match scalar_expr_type(lhs) {
+        Dynamic => scalar_expr_type(rhs)
+        t => t
+      }
   }
 }
 
 ///|
-fn literal_type(val : @model.AttrValue) -> StaticType {
-  match val {
-    Str(_) => TString
-    Int(_) => TInt
-    Float(_) => TNumber
-    Bool(_) => TBool
-    Duration(_) => TDuration
-    Status(_) => TStatus
-    Kind(_) => TKind
-    Array(_) | KvList(_) | Bytes(_) => TUnknown
-    Nil => TNil
-  }
+fn push_error(
+  diags : Array[Diagnostic],
+  code : String,
+  span : @lexer.SourceSpan,
+  message : String,
+  suggestion? : String,
+) -> Unit {
+  diags.push({ severity: Error, code, message, span, suggestion, })
 }
 
 ///|
-fn attr_type(attr : @ast.AttributeRef) -> StaticType {
+/// Whether an attribute form is only evaluated by the extended dialect.
+fn needs_extended(attr : @ast.AttributeRef) -> Bool {
   match attr {
-    IntrinsicRef(i) | ParentIntrinsic(i) => intrinsic_type(i)
-    ScopedAttr(_, _) | ParentScopedAttr(_, _) => TUnknown
+    IntrinsicRef(Parent | ChildCount)
+    | ParentIntrinsic(_, _)
+    | ParentScopedAttr(_, _)
+    | ParentAttr(_) => true
+    IntrinsicRef(_) | ScopedAttr(_, _) => false
   }
 }
 
 ///|
-fn is_numeric_strict(t : StaticType) -> Bool {
-  match t {
-    TDuration | TInt | TNumber => true
-    _ => false
+/// Warns about a measured or grouping attribute that Tempo accepts here, though
+/// not in a filter, but does not read as written.
+fn lint_metric_attr(
+  attr : @ast.AttributeRef,
+  span : @lexer.SourceSpan,
+  dialect : @semantics.Dialect,
+  diags : Array[Diagnostic],
+) -> Unit {
+  if dialect == Extended || !needs_extended(attr) {
+    lint_attr(attr, span, dialect, diags)
+    return
   }
+  let effect = match attr {
+    ParentAttr(key) =>
+      "reads `\{@ast.format_attr_ref(ScopedAttr(Unscoped, key))}` of the span itself"
+    _ => "finds no value"
+  }
+  diags.push({
+    severity: Warning,
+    code: "W012",
+    message: "`\{@ast.format_attr_ref(attr)}` \{effect} in the metrics functions of Tempo v2.9.5",
+    span,
+    suggestion: Some("Run with the `extended` dialect to use it"),
+  })
 }
 
 ///|
-fn is_numeric_type(t : StaticType) -> Bool {
-  match t {
-    TDuration | TInt | TNumber | TUnknown => true
-    _ => false
-  }
-}
-
-///|
-fn is_bool_type(t : StaticType) -> Bool {
-  match t {
-    TBool | TUnknown => true
-    _ => false
-  }
-}
-
-///|
-fn field_references_span(expr : @ast.FieldExpr) -> Bool {
-  match expr {
-    Empty | Literal(_) => false
-    Attr(_) => true
-    Unary(_, inner) => field_references_span(inner)
-    Binary(_, lhs, rhs) =>
-      field_references_span(lhs) || field_references_span(rhs)
-  }
-}
-
-///|
-fn expr_type(expr : @ast.FieldExpr) -> StaticType {
-  match expr {
-    Empty => TBool
-    Literal(v) => literal_type(v)
-    Attr(a) => attr_type(a)
-    Unary(Not, _) => TBool
-    Unary(Neg, inner) => expr_type(inner)
-    Binary(
-      And
-      | Or
-      | Eq
-      | NotEq
-      | RegexEq
-      | NotRegexEq
-      | Lt
-      | LtEq
-      | Gt
-      | GtEq,
-      _,
-      _,
-    ) => TBool
-    Binary(Add | Sub | Mul | Div | Mod | Pow, lhs, rhs) => {
-      let lt = expr_type(lhs)
-      let rt = expr_type(rhs)
-      match (lt, rt) {
-        (TUnknown, r) => r
-        (l, TUnknown) => l
-        (TDuration, _) | (_, TDuration) => TDuration
-        (TInt, TInt) => TInt
-        _ => TNumber
-      }
-    }
-  }
-}
-
-///|
-fn scalar_expr_type(expr : @ast.ScalarExpr) -> StaticType {
-  match expr {
-    ScalarLiteral(v) => literal_type(v)
-    AggregateExpr(Count, _) => TInt
-    AggregateExpr(_, Some(fe)) => expr_type(fe)
-    AggregateExpr(_, None) => TNumber
-    ScalarPipeline(_, Count, _, _) => TInt
-    ScalarPipeline(_, _, Some(fe), _) => expr_type(fe)
-    ScalarPipeline(_, _, None, _) => TNumber
-    ScalarBinary(_, lhs, rhs) => {
-      let lt = scalar_expr_type(lhs)
-      let rt = scalar_expr_type(rhs)
-      match (lt, rt) {
-        (TUnknown, r) => r
-        (l, TUnknown) => l
-        (TDuration, _) | (_, TDuration) => TDuration
-        (TInt, TInt) => TInt
-        _ => TNumber
-      }
-    }
-  }
-}
-
-///|
-fn types_compatible_for_op(
-  op : @ast.BinaryOp,
-  a : StaticType,
-  b : StaticType,
-) -> Bool {
-  match op {
-    And | Or => is_bool_type(a) && is_bool_type(b)
-    Add | Sub | Mul | Div | Mod | Pow =>
-      is_numeric_type(a) && is_numeric_type(b)
-    Eq | NotEq =>
-      match (a, b) {
-        (TUnknown, _) | (_, TUnknown) | (TNil, _) | (_, TNil) => true
-        (TParent, TString) | (TString, TParent) | (TParent, TParent) => true
-        (TDuration, TDuration)
-        | (TString, TString)
-        | (TStatus, TStatus)
-        | (TKind, TKind)
-        | (TInt, TInt)
-        | (TNumber, TNumber)
-        | (TBool, TBool) => true
-        _ => is_numeric_strict(a) && is_numeric_strict(b)
-      }
-    Lt | LtEq | Gt | GtEq =>
-      match (a, b) {
-        (TUnknown, TString) | (TString, TUnknown) | (TString, TString) => true
-        (TUnknown, TUnknown) => true
-        (TUnknown, x) | (x, TUnknown) => is_numeric_strict(x)
-        _ => is_numeric_strict(a) && is_numeric_strict(b)
-      }
-    RegexEq | NotRegexEq =>
-      match (a, b) {
-        (TString | TUnknown, TString | TUnknown) => true
-        _ => false
-      }
+/// Reports attribute forms that only the extended dialect evaluates.
+fn check_dialect_attr(
+  attr : @ast.AttributeRef,
+  span : @lexer.SourceSpan,
+  dialect : @semantics.Dialect,
+  diags : Array[Diagnostic],
+) -> Unit {
+  if dialect == Tempo295 && needs_extended(attr) {
+    push_error(
+      diags,
+      "E007",
+      span,
+      "`\{@ast.format_attr_ref(attr)}` is not supported by Tempo v2.9.5",
+      suggestion="Run with the `extended` dialect to use it",
+    )
   }
 }
 
@@ -255,44 +148,10 @@ fn suggest_scope_for_unscoped(key : String) -> String {
 fn lint_attr(
   attr : @ast.AttributeRef,
   span : @lexer.SourceSpan,
+  dialect : @semantics.Dialect,
   diags : Array[Diagnostic],
-  strict_tempo : Bool,
 ) -> Unit {
-  if strict_tempo {
-    match attr {
-      IntrinsicRef(Parent) =>
-        diags.push({
-          severity: Error,
-          code: "E007",
-          message: "Intrinsic `parent` is a MoonTraceQL extension not enabled in Grafana Tempo v2.9.5 strict mode",
-          span,
-          suggestion: Some(
-            "Use `span:parentID` or `nestedSetParent` for Tempo v2.9.5 compatibility",
-          ),
-        })
-      IntrinsicRef(ChildCount) =>
-        diags.push({
-          severity: Error,
-          code: "E007",
-          message: "Intrinsic `childCount` is a MoonTraceQL extension not enabled in Grafana Tempo v2.9.5 strict mode",
-          span,
-          suggestion: Some(
-            "Use structural operators with `| count()` for Tempo v2.9.5 compatibility",
-          ),
-        })
-      ParentIntrinsic(_) | ParentScopedAttr(_, _) =>
-        diags.push({
-          severity: Error,
-          code: "E007",
-          message: "Parent attribute reference `\{@ast.format_attr_ref(attr)}` is a MoonTraceQL extension not enabled in Grafana Tempo v2.9.5 strict mode",
-          span,
-          suggestion: Some(
-            "Use direct child operator `{ ... } > { ... }` for Tempo v2.9.5 compatibility",
-          ),
-        })
-      _ => ()
-    }
-  }
+  check_dialect_attr(attr, span, dialect, diags)
   match attr {
     ScopedAttr(Unscoped, key) => {
       let suggested = suggest_scope_for_unscoped(key)
@@ -304,7 +163,7 @@ fn lint_attr(
         suggestion: Some("Use explicit scope `\{suggested}` for faster lookups"),
       })
     }
-    ParentScopedAttr(Unscoped, key) => {
+    ParentScopedAttr(Unscoped, key) | ParentAttr(key) => {
       let suggested = suggest_scope_for_unscoped(key)
       diags.push({
         severity: Warning,
@@ -324,134 +183,48 @@ fn lint_attr(
 fn lint_field_expr(
   expr : @ast.FieldExpr,
   span : @lexer.SourceSpan,
+  dialect : @semantics.Dialect,
   diags : Array[Diagnostic],
-  strict_tempo : Bool,
 ) -> Unit {
   match expr {
-    Empty => ()
-    Literal(_) => ()
-    Attr(a) => lint_attr(a, span, diags, strict_tempo)
-    Unary(Not, inner) => {
-      lint_field_expr(inner, span, diags, strict_tempo)
-      let it = expr_type(inner)
-      if !is_bool_type(it) {
-        diags.push({
-          severity: Error,
-          code: "E003",
-          message: "Logical negation `!` requires a boolean operand, got `\{@ast.format_field_expr(inner)}`",
-          span,
-          suggestion: None,
-        })
+    Empty | Literal(_) => ()
+    Attr(a) => lint_attr(a, span, dialect, diags)
+    Unary(op, inner) => {
+      lint_field_expr(inner, span, dialect, diags)
+      let t = @semantics.type_of_expr(inner)
+      let accepted = match op {
+        Not => t.is_boolean()
+        Neg => t.is_numeric()
       }
-    }
-    Unary(Neg, inner) => {
-      lint_field_expr(inner, span, diags, strict_tempo)
-      let it = expr_type(inner)
-      if !is_numeric_type(it) {
-        diags.push({
-          severity: Error,
-          code: "E003",
-          message: "Unary `-` requires a numeric or duration operand, got `\{@ast.format_field_expr(inner)}`",
+      if !accepted {
+        let expected = match op {
+          Not => "Logical negation `!` requires a boolean operand"
+          Neg => "Unary `-` requires a numeric or duration operand"
+        }
+        push_error(
+          diags,
+          "E003",
           span,
-          suggestion: None,
-        })
+          "\{expected}, got `\{@ast.format_field_expr(inner)}`",
+        )
       }
     }
     Binary(op, lhs, rhs) => {
-      lint_field_expr(lhs, span, diags, strict_tempo)
-      lint_field_expr(rhs, span, diags, strict_tempo)
-
-      // Self-comparison check
-      match (lhs, rhs) {
-        (Attr(a), Attr(b)) if a == b =>
-          match op {
-            Eq | NotEq | Lt | LtEq | Gt | GtEq =>
-              diags.push({
-                severity: Hint,
-                code: "H001",
-                message: "Comparing `\{@ast.format_attr_ref(a)}` to itself is always constant",
-                span,
-                suggestion: None,
-              })
-            _ => ()
-          }
-        _ => ()
-      }
-
-      // Regex validation & simplification
+      lint_field_expr(lhs, span, dialect, diags)
+      lint_field_expr(rhs, span, dialect, diags)
+      lint_self_comparison(op, lhs, rhs, span, diags)
       match op {
-        RegexEq | NotRegexEq => {
-          let lt = expr_type(lhs)
-          if !(lt is (TString | TUnknown)) {
-            diags.push({
-              severity: Error,
-              code: "E003",
-              message: "Left-hand side of regex operator must be a string expression, got `\{@ast.format_field_expr(lhs)}`",
-              span,
-              suggestion: None,
-            })
-          }
-          match rhs {
-            Literal(Str(pat)) =>
-              if pat == ".*" {
-                diags.push({
-                  severity: Warning,
-                  code: "W004",
-                  message: "Regex `\"\{pat}\"` matches every non-nil string",
-                  span,
-                  suggestion: Some("Use `!= nil` to check attribute existence"),
-                })
-              } else {
-                let compiled = Ok(
-                  @regex.Regex::compile(pat, dot_matches_nl=true),
-                ) catch {
-                  err => Err(Show::to_string(err))
-                }
-                match compiled {
-                  Err(msg) =>
-                    diags.push({
-                      severity: Error,
-                      code: "E001",
-                      message: "Invalid regular expression `\"\{pat}\"`: \{msg}",
-                      span,
-                      suggestion: None,
-                    })
-                  Ok(re) =>
-                    if !re.has_metacharacters() {
-                      diags.push({
-                        severity: Hint,
-                        code: "W003",
-                        message: "Regex `\"\{pat}\"` has no metacharacters; under full-string TraceQL regex semantics it is equivalent to exact match `=`",
-                        span,
-                        suggestion: Some(
-                          "Use `= \"\{pat}\"` for exact match, or `.*\{pat}.*` for substring matching",
-                        ),
-                      })
-                    }
-                }
-              }
-            Attr(a) if attr_type(a) is (TString | TUnknown) => ()
-            _ =>
-              diags.push({
-                severity: Error,
-                code: "E002",
-                message: "Right-hand side of regex operator must be a string literal",
-                span,
-                suggestion: None,
-              })
-          }
-        }
+        RegexEq | NotRegexEq => lint_regex_operands(lhs, rhs, span, diags)
         _ => {
-          let lt = expr_type(lhs)
-          let rt = expr_type(rhs)
-          if !types_compatible_for_op(op, lt, rt) {
-            diags.push({
-              severity: Error,
-              code: "E003",
-              message: "Incompatible types in expression `\{@ast.format_field_expr(lhs)} \{@ast.format_binary_op(op)} \{@ast.format_field_expr(rhs)}`",
+          let lt = @semantics.type_of_expr(lhs)
+          let rt = @semantics.type_of_expr(rhs)
+          if !@semantics.operator_accepts(op, lt, rt) {
+            push_error(
+              diags,
+              "E003",
               span,
-              suggestion: None,
-            })
+              "Incompatible types in expression `\{@ast.format_field_expr(lhs)} \{@ast.format_binary_op(op)} \{@ast.format_field_expr(rhs)}`",
+            )
           }
         }
       }
@@ -460,12 +233,114 @@ fn lint_field_expr(
 }
 
 ///|
+fn lint_self_comparison(
+  op : @ast.BinaryOp,
+  lhs : @ast.FieldExpr,
+  rhs : @ast.FieldExpr,
+  span : @lexer.SourceSpan,
+  diags : Array[Diagnostic],
+) -> Unit {
+  match (op, lhs, rhs) {
+    (Eq | NotEq | Lt | LtEq | Gt | GtEq, Attr(a), Attr(b)) if a == b =>
+      diags.push({
+        severity: Hint,
+        code: "H001",
+        message: "Comparing `\{@ast.format_attr_ref(a)}` to itself is always constant",
+        span,
+        suggestion: None,
+      })
+    _ => ()
+  }
+}
+
+///|
+fn lint_regex_operands(
+  lhs : @ast.FieldExpr,
+  rhs : @ast.FieldExpr,
+  span : @lexer.SourceSpan,
+  diags : Array[Diagnostic],
+) -> Unit {
+  let lt = @semantics.type_of_expr(lhs)
+  let rt = @semantics.type_of_expr(rhs)
+  if !(lt is (TString | Dynamic)) {
+    push_error(
+      diags,
+      "E003",
+      span,
+      "Left-hand side of regex operator must be a string expression, got `\{@ast.format_field_expr(lhs)}`",
+    )
+  }
+  if !(rt is (TString | Dynamic)) {
+    push_error(
+      diags, "E002", span, "Right-hand side of regex operator must be a string",
+    )
+  }
+  let pattern = match rhs {
+    Literal(Str(p)) => p
+    _ => return
+  }
+  if pattern == ".*" {
+    diags.push({
+      severity: Warning,
+      code: "W004",
+      message: "Regex `\"\{pattern}\"` matches every non-nil single-line string",
+      span,
+      suggestion: Some("Use `!= nil` to check attribute existence"),
+    })
+    return
+  }
+  let compiled = @regex.Regex::compile(pattern) catch {
+    err => {
+      push_error(
+        diags,
+        "E001",
+        span,
+        "Invalid regular expression `\"\{pattern}\"`: \{err}",
+      )
+      return
+    }
+  }
+  if !compiled.has_metacharacters() {
+    diags.push({
+      severity: Hint,
+      code: "W003",
+      message: "Regex `\"\{pattern}\"` has no metacharacters; under full-string TraceQL regex semantics it is equivalent to exact match `=`",
+      span,
+      suggestion: Some(
+        "Use `= \"\{pattern}\"` for exact match, or `.*\{pattern}.*` for substring matching",
+      ),
+    })
+  }
+}
+
+///|
+/// Reports constant subexpressions that cannot be evaluated, such as `1 / 0`.
+fn check_constants(
+  expr : @ast.FieldExpr,
+  span : @lexer.SourceSpan,
+  dialect : @semantics.Dialect,
+  diags : Array[Diagnostic],
+) -> Unit {
+  ignore(@semantics.fold_constants(expr, dialect, @semantics.RegexCache::new())) catch {
+    DivisionByZero =>
+      push_error(
+        diags,
+        "E008",
+        span,
+        "Integer division by zero in constant expression `\{@ast.format_field_expr(expr)}`",
+      )
+    // Type and pattern problems already have their own diagnostics
+    _ => ()
+  }
+}
+
+///|
 fn lint_spanset_filter_root(
   field_expr : @ast.FieldExpr,
   span : @lexer.SourceSpan,
+  dialect : @semantics.Dialect,
   diags : Array[Diagnostic],
   warn_empty : Bool,
-  strict_tempo : Bool,
 ) -> Unit {
   match field_expr {
     Empty =>
@@ -481,16 +356,19 @@ fn lint_spanset_filter_root(
         })
       }
     _ => {
-      lint_field_expr(field_expr, span, diags, strict_tempo)
-      let t = expr_type(field_expr)
-      if !is_bool_type(t) {
-        diags.push({
-          severity: Error,
-          code: "E003",
-          message: "Span filter expression must resolve to a boolean, got `\{@ast.format_field_expr(field_expr)}`",
+      lint_field_expr(field_expr, span, dialect, diags)
+      check_constants(field_expr, span, dialect, diags)
+      if dialect == Tempo295 {
+        lint_conditions(field_expr, false, span, diags)
+        lint_integer_power(field_expr, span, diags)
+      }
+      if !@semantics.type_of_expr(field_expr).is_boolean() {
+        push_error(
+          diags,
+          "E003",
           span,
-          suggestion: None,
-        })
+          "Span filter expression must resolve to a boolean, got `\{@ast.format_field_expr(field_expr)}`",
+        )
       }
     }
   }
@@ -498,37 +376,32 @@ fn lint_spanset_filter_root(
 
 ///|
 fn lint_aggregate_arg(
-  func : @ast.AggregateFunc,
   expr_opt : @ast.FieldExpr?,
   span : @lexer.SourceSpan,
+  dialect : @semantics.Dialect,
   diags : Array[Diagnostic],
-  strict_tempo : Bool,
 ) -> Unit {
-  match (func, expr_opt) {
-    (Count, _) => ()
-    (_, Some(fe)) => {
-      lint_field_expr(fe, span, diags, strict_tempo)
-      let t = expr_type(fe)
-      if !is_numeric_type(t) {
-        diags.push({
-          severity: Error,
-          code: "E006",
-          message: "Numeric aggregate applied to non-numeric expression `\{@ast.format_field_expr(fe)}`",
-          span,
-          suggestion: None,
-        })
-      }
-      if !field_references_span(fe) {
-        diags.push({
-          severity: Error,
-          code: "E006",
-          message: "Aggregate expression `\{@ast.format_field_expr(fe)}` must reference at least one span attribute or intrinsic",
-          span,
-          suggestion: None,
-        })
-      }
-    }
-    (_, None) => ()
+  let expr = match expr_opt {
+    Some(e) => e
+    None => return
+  }
+  lint_field_expr(expr, span, dialect, diags)
+  check_constants(expr, span, dialect, diags)
+  if !@semantics.type_of_expr(expr).is_numeric() {
+    push_error(
+      diags,
+      "E006",
+      span,
+      "Numeric aggregate applied to non-numeric expression `\{@ast.format_field_expr(expr)}`",
+    )
+  }
+  if !@semantics.references_span(expr) {
+    push_error(
+      diags,
+      "E006",
+      span,
+      "Aggregate expression `\{@ast.format_field_expr(expr)}` must reference at least one span attribute or intrinsic",
+    )
   }
 }
 
@@ -536,31 +409,73 @@ fn lint_aggregate_arg(
 fn lint_scalar_expr(
   expr : @ast.ScalarExpr,
   span : @lexer.SourceSpan,
+  dialect : @semantics.Dialect,
   diags : Array[Diagnostic],
-  strict_tempo : Bool,
 ) -> Unit {
   match expr {
     ScalarLiteral(_) => ()
-    AggregateExpr(func, expr_opt) =>
-      lint_aggregate_arg(func, expr_opt, span, diags, strict_tempo)
-    ScalarPipeline(stages, func, expr_opt, sp) => {
-      lint_pipeline_stages(stages, diags, allow_metrics=false, strict_tempo~)
-      lint_aggregate_arg(func, expr_opt, sp, diags, strict_tempo)
+    AggregateExpr(_, expr_opt) =>
+      lint_aggregate_arg(expr_opt, span, dialect, diags)
+    ScalarPipeline(stages, _, expr_opt, sp) => {
+      lint_pipeline_stages(stages, dialect, diags, allow_metrics=false)
+      lint_aggregate_arg(expr_opt, sp, dialect, diags)
     }
     ScalarBinary(op, lhs, rhs) => {
-      lint_scalar_expr(lhs, span, diags, strict_tempo)
-      lint_scalar_expr(rhs, span, diags, strict_tempo)
+      lint_scalar_expr(lhs, span, dialect, diags)
+      lint_scalar_expr(rhs, span, dialect, diags)
       let lt = scalar_expr_type(lhs)
       let rt = scalar_expr_type(rhs)
-      if !types_compatible_for_op(op, lt, rt) {
-        diags.push({
-          severity: Error,
-          code: "E003",
-          message: "Incompatible types in scalar expression `\{@ast.format_scalar_expr(lhs)} \{@ast.format_binary_op(op)} \{@ast.format_scalar_expr(rhs)}`",
+      if !@semantics.operator_accepts(op, lt, rt) {
+        push_error(
+          diags,
+          "E003",
           span,
-          suggestion: None,
-        })
+          "Incompatible types in scalar expression `\{@ast.format_scalar_expr(lhs)} \{@ast.format_binary_op(op)} \{@ast.format_scalar_expr(rhs)}`",
+        )
       }
+    }
+  }
+}
+
+///|
+fn lint_scalar_filter(
+  op : @ast.BinaryOp,
+  lhs : @ast.ScalarExpr,
+  rhs : @ast.ScalarExpr,
+  span : @lexer.SourceSpan,
+  dialect : @semantics.Dialect,
+  diags : Array[Diagnostic],
+) -> Unit {
+  lint_scalar_expr(lhs, span, dialect, diags)
+  lint_scalar_expr(rhs, span, dialect, diags)
+  let lt = scalar_expr_type(lhs)
+  let rt = scalar_expr_type(rhs)
+  if !@semantics.operator_accepts(op, lt, rt) {
+    push_error(
+      diags,
+      "E003",
+      span,
+      "Incompatible types in scalar filter `\{@ast.format_scalar_expr(lhs)} \{@ast.format_binary_op(op)} \{@ast.format_scalar_expr(rhs)}`",
+    )
+  }
+  if dialect == Tempo295 {
+    if !(lhs is AggregateExpr(_, _)) {
+      push_error(
+        diags,
+        "E007",
+        span,
+        "Tempo v2.9.5 requires a single aggregate on the left of a scalar filter, got `\{@ast.format_scalar_expr(lhs)}`",
+        suggestion="Run with the `extended` dialect to use scalar arithmetic",
+      )
+    }
+    if !(rhs is ScalarLiteral(_)) {
+      push_error(
+        diags,
+        "E007",
+        span,
+        "Tempo v2.9.5 requires a literal on the right of a scalar filter, got `\{@ast.format_scalar_expr(rhs)}`",
+        suggestion="Run with the `extended` dialect to use scalar arithmetic",
+      )
     }
   }
 }
@@ -580,43 +495,32 @@ fn count_descendant_depth(expr : @ast.SpansetExpr) -> Int32 {
 ///|
 fn lint_spanset(
   expr : @ast.SpansetExpr,
+  dialect : @semantics.Dialect,
   diags : Array[Diagnostic],
-  strict_tempo : Bool,
 ) -> Unit {
   match expr {
     Selector(field_expr, span) =>
-      lint_spanset_filter_root(field_expr, span, diags, true, strict_tempo)
+      lint_spanset_filter_root(field_expr, span, dialect, diags, true)
     PipelineExpr(stages, _) =>
-      lint_pipeline_stages(stages, diags, allow_metrics=false, strict_tempo~)
+      lint_pipeline_stages(stages, dialect, diags, allow_metrics=false)
     BinarySpanset(_, lhs, rhs, _) => {
-      lint_spanset(lhs, diags, strict_tempo)
-      lint_spanset(rhs, diags, strict_tempo)
+      lint_spanset(lhs, dialect, diags)
+      lint_spanset(rhs, dialect, diags)
     }
-  }
-}
-
-///|
-fn is_tempo_strict_scalar_filter(
-  lhs : @ast.ScalarExpr,
-  rhs : @ast.ScalarExpr,
-) -> Bool {
-  match (lhs, rhs) {
-    (AggregateExpr(_, _), ScalarLiteral(_))
-    | (ScalarLiteral(_), AggregateExpr(_, _)) => true
-    _ => false
   }
 }
 
 ///|
 fn lint_pipeline_stages(
   stages : Array[@ast.PipelineStage],
+  dialect : @semantics.Dialect,
   diags : Array[Diagnostic],
   allow_metrics~ : Bool,
-  strict_tempo~ : Bool,
 ) -> Unit {
   let mut saw_metrics = false
   let mut saw_compare = false
   let mut saw_second_stage = false
+  let mut grouped = false
   for i = 0; i < stages.length(); i = i + 1 {
     let stage = stages[i]
     let stage_span = match stage {
@@ -673,11 +577,16 @@ fn lint_pipeline_stages(
           })
         }
         match stage {
-          SpansetStage(expr, _) => lint_spanset(expr, diags, strict_tempo)
+          SpansetStage(expr, span) => {
+            lint_spanset(expr, dialect, diags)
+            if grouped && dialect == Tempo295 {
+              lint_grouped_join(expr, span, diags)
+            }
+          }
           Select(attrs, span) => {
             let seen : Map[String, Bool] = Map([])
             for j = 0; j < attrs.length(); j = j + 1 {
-              lint_attr(attrs[j], span, diags, strict_tempo)
+              lint_attr(attrs[j], span, dialect, diags)
               let key = @ast.format_attr_ref(attrs[j])
               if seen.contains(key) {
                 diags.push({
@@ -692,10 +601,12 @@ fn lint_pipeline_stages(
               }
             }
           }
-          Coalesce(_) => ()
+          Coalesce(_) => grouped = false
           By(expr, span) => {
-            lint_field_expr(expr, span, diags, strict_tempo)
-            if !field_references_span(expr) {
+            grouped = true
+            lint_field_expr(expr, span, dialect, diags)
+            check_constants(expr, span, dialect, diags)
+            if !@semantics.references_span(expr) {
               diags.push({
                 severity: Error,
                 code: "E006",
@@ -705,32 +616,8 @@ fn lint_pipeline_stages(
               })
             }
           }
-          ScalarFilter(op, lhs, rhs, span) => {
-            lint_scalar_expr(lhs, span, diags, strict_tempo)
-            lint_scalar_expr(rhs, span, diags, strict_tempo)
-            if strict_tempo && !is_tempo_strict_scalar_filter(lhs, rhs) {
-              diags.push({
-                severity: Error,
-                code: "E007",
-                message: "Scalar filter `\{@ast.format_scalar_expr(lhs)} \{@ast.format_binary_op(op)} \{@ast.format_scalar_expr(rhs)}` uses scalar-to-scalar arithmetic/pipelines not enabled in Grafana Tempo v2.9.5 strict mode",
-                span,
-                suggestion: Some(
-                  "Compare a single aggregate against a numeric/duration literal",
-                ),
-              })
-            }
-            let lt = scalar_expr_type(lhs)
-            let rt = scalar_expr_type(rhs)
-            if !types_compatible_for_op(op, lt, rt) {
-              diags.push({
-                severity: Error,
-                code: "E003",
-                message: "Incompatible types in scalar filter `\{@ast.format_scalar_expr(lhs)} \{@ast.format_binary_op(op)} \{@ast.format_scalar_expr(rhs)}`",
-                span,
-                suggestion: None,
-              })
-            }
-          }
+          ScalarFilter(op, lhs, rhs, span) =>
+            lint_scalar_filter(op, lhs, rhs, span, dialect, diags)
           MetricsOp(mfunc, attr_opt, group_by, span) => {
             if !allow_metrics {
               diags.push({
@@ -739,15 +626,6 @@ fn lint_pipeline_stages(
                 message: "Metrics stages are not allowed inside nested spanset pipelines",
                 span,
                 suggestion: None,
-              })
-            }
-            if strict_tempo && group_by.length() > 7 {
-              diags.push({
-                severity: Error,
-                code: "E007",
-                message: "Metrics `by(...)` with \{group_by.length()} attributes exceeds Grafana Tempo v2.9.5 limit of 7",
-                span,
-                suggestion: Some("Group by at most 7 attributes"),
               })
             }
             saw_metrics = true
@@ -780,7 +658,7 @@ fn lint_pipeline_stages(
               Compare(filter_expr, top_n, start_ns, end_ns) => {
                 saw_compare = true
                 lint_spanset_filter_root(
-                  filter_expr, span, diags, false, strict_tempo,
+                  filter_expr, span, dialect, diags, false,
                 )
                 if top_n <= 0 {
                   diags.push({
@@ -807,12 +685,12 @@ fn lint_pipeline_stages(
             }
             match attr_opt {
               Some(attr) => {
-                lint_attr(attr, span, diags, strict_tempo)
-                if !is_numeric_type(attr_type(attr)) {
+                lint_metric_attr(attr, span, dialect, diags)
+                if !@semantics.type_of_attr(attr).is_numeric() {
                   diags.push({
-                    severity: Error,
-                    code: "E006",
-                    message: "Metric aggregation requires a numeric or duration attribute, got `\{@ast.format_attr_ref(attr)}`",
+                    severity: Warning,
+                    code: "W007",
+                    message: "`\{@ast.format_attr_ref(attr)}` is never numeric, so this metric has no samples",
                     span,
                     suggestion: None,
                   })
@@ -821,7 +699,19 @@ fn lint_pipeline_stages(
               None => ()
             }
             for j = 0; j < group_by.length(); j = j + 1 {
-              lint_attr(group_by[j], span, diags, strict_tempo)
+              lint_metric_attr(group_by[j], span, dialect, diags)
+            }
+            let max_labels = match mfunc {
+              HistogramOverTime | QuantileOverTime(_) => 4
+              _ => 5
+            }
+            if group_by.length() > max_labels {
+              push_error(
+                diags,
+                "E009",
+                span,
+                "Metrics can group by at most \{max_labels} attributes here, got \{group_by.length()}",
+              )
             }
           }
           MetricsSecondStage(_, _, _) => ()
@@ -833,16 +723,14 @@ fn lint_pipeline_stages(
 
 ///|
 /// Runs static semantic checks and performance lints on a parsed TraceQL query.
-/// Pass `strict_tempo=true` to also reject MoonTraceQL extensions (`parent`, `parent.*`,
-/// `childCount`, scalar-to-scalar arithmetic/pipelines, and `by(...)` > 7 attributes)
-/// for strict Grafana Tempo v2.9.5 validation parity.
+/// Under `Tempo295` the Error diagnostics match Tempo v2.9.5's own rejections.
 pub fn lint(
   query : @ast.Query,
-  strict_tempo~ : Bool = false,
+  dialect~ : @semantics.Dialect = Tempo295,
 ) -> Array[Diagnostic] {
   let diags : Array[Diagnostic] = []
   if !query.has_implicit_root {
-    lint_spanset(query.spanset, diags, strict_tempo)
+    lint_spanset(query.spanset, dialect, diags)
     if count_descendant_depth(query.spanset) >= 2 {
       let sp = match query.spanset {
         Selector(_, s) | BinarySpanset(_, _, _, s) | PipelineExpr(_, s) => s
@@ -858,7 +746,7 @@ pub fn lint(
       })
     }
   }
-  lint_pipeline_stages(query.pipeline, diags, allow_metrics=true, strict_tempo~)
+  lint_pipeline_stages(query.pipeline, dialect, diags, allow_metrics=true)
   diags
 }
 

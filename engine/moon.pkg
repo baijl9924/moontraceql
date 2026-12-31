@@ -2,7 +2,7 @@ import {
   "moonbitlang/core/math",
   "baijl9924/moontraceql/ast",
   "baijl9924/moontraceql/model",
-  "baijl9924/moontraceql/regex",
+  "baijl9924/moontraceql/semantics",
 }
 
 import {

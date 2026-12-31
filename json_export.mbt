@@ -25,7 +25,7 @@ fn attr_value_to_json(v : @model.AttrValue) -> Json {
   match v {
     Str(s) => Json::string(s)
     Int(i) => int64_to_json(i)
-    Float(f) => Json::number(f)
+    Float(f) => double_to_json(f)
     Bool(b) => Json::boolean(b)
     Duration(ns) => Json::string(@model.format_duration_ns(ns))
     Status(st) => Json::string(st.to_string())
@@ -286,6 +286,56 @@ pub fn trace_waterfall_to_json(
 }
 
 ///|
+/// JSON has no infinities or NaN, so they are written as strings.
+fn double_to_json(v : Double) -> Json {
+  if v.is_nan() || v.is_inf() {
+    Json::string(v.to_string())
+  } else {
+    Json::number(v)
+  }
+}
+
+///|
+/// Labels and group attributes as `{key, value}` pairs: order matters and a
+/// name may repeat. Durations are written exactly (`1.600000292s`).
+fn named_values_to_json(items : Array[(String, @model.AttrValue)]) -> Json {
+  let out : Array[Json] = []
+  for i = 0; i < items.length(); i = i + 1 {
+    let (name, value) = items[i]
+    let shown = match value {
+      Duration(ns) => Json::string(@model.format_duration_clock(ns))
+      // Tempo names a missing group key
+      Nil => Json::string("nil")
+      _ => attr_value_to_json(value)
+    }
+    out.push(Json::object(Map([("key", Json::string(name)), ("value", shown)])))
+  }
+  Json::array(out)
+}
+
+///|
+/// Spansets of a matched trace with their group keys and aggregates.
+fn spansets_to_json(t : @engine.MatchedTrace) -> Json {
+  let position : Map[Int32, String] = Map([])
+  for i = 0; i < t.matched_span_indices.length(); i = i + 1 {
+    position[t.matched_span_indices[i]] = t.matched_span_ids[i]
+  }
+  let out : Array[Json] = []
+  for i = 0; i < t.spansets.length(); i = i + 1 {
+    let ids = t.spansets[i].map(fn(idx) {
+      Json::string(position.get(idx).unwrap_or(""))
+    })
+    out.push(
+      json_obj([
+        ("span_ids", Json::array(ids)),
+        ("attributes", named_values_to_json(t.spanset_attrs[i])),
+      ]),
+    )
+  }
+  Json::array(out)
+}
+
+///|
 /// Serializes `EvalOutput` (matched traces or TraceQL metrics) to structured JSON.
 pub fn eval_output_to_json(output : @engine.EvalOutput) -> Json {
   match output {
@@ -332,6 +382,7 @@ pub fn eval_output_to_json(output : @engine.EvalOutput) -> Json {
               Json::string(@model.format_duration_ns(t.trace_duration_ns)),
             ),
             ("matched_span_ids", Json::array(span_ids)),
+            ("spansets", spansets_to_json(t)),
             ("rows", Json::array(rows)),
           ]),
         )
@@ -346,20 +397,6 @@ pub fn eval_output_to_json(output : @engine.EvalOutput) -> Json {
       let series_items : Array[Json] = []
       for i = 0; i < m.series.length(); i = i + 1 {
         let s = m.series[i]
-        let lbls : Map[String, Json] = Map([])
-        for j = 0; j < s.labels.length(); j = j + 1 {
-          let (lk, lv) = s.labels[j]
-          lbls[lk] = Json::string(lv)
-        }
-        let bkts : Array[Json] = []
-        for b = 0; b < s.buckets.length(); b = b + 1 {
-          bkts.push(
-            json_obj([
-              ("le", Json::string(s.buckets[b].le_label)),
-              ("count", Json::number(s.buckets[b].count.to_double())),
-            ]),
-          )
-        }
         let ex_items : Array[Json] = []
         for e = 0; e < s.exemplars.length(); e = e + 1 {
           let ex = s.exemplars[e]
@@ -380,11 +417,11 @@ pub fn eval_output_to_json(output : @engine.EvalOutput) -> Json {
         }
         series_items.push(
           json_obj([
-            ("labels", Json::object(lbls)),
+            ("labels", named_values_to_json(s.labels)),
             (
               "value",
               match s.value {
-                Some(v) => Json::number(v)
+                Some(v) => double_to_json(v)
                 None => Json::null()
               },
             ),
@@ -394,7 +431,6 @@ pub fn eval_output_to_json(output : @engine.EvalOutput) -> Json {
               "matched_span_count",
               Json::number(s.matched_span_count.to_double()),
             ),
-            ("buckets", Json::array(bkts)),
             ("exemplars", Json::array(ex_items)),
           ]),
         )
@@ -417,18 +453,13 @@ pub fn range_metrics_to_json(m : @engine.RangeMetricsResult) -> Json {
   let series_items : Array[Json] = []
   for i = 0; i < m.series.length(); i = i + 1 {
     let s = m.series[i]
-    let lbls : Map[String, Json] = Map([])
-    for j = 0; j < s.labels.length(); j = j + 1 {
-      let (lk, lv) = s.labels[j]
-      lbls[lk] = Json::string(lv)
-    }
     let pts : Array[Json] = []
     for b = 0; b < s.points.length(); b = b + 1 {
       let pt = s.points[b]
       pts.push(
         json_obj([
           ("timestamp_ns", int64_to_json(pt.timestamp_ns)),
-          ("end_ns", int64_to_json(pt.end_ns)),
+          ("start_ns", int64_to_json(pt.start_ns)),
           (
             "offset_formatted",
             Json::string(
@@ -438,7 +469,7 @@ pub fn range_metrics_to_json(m : @engine.RangeMetricsResult) -> Json {
           (
             "value",
             match pt.value {
-              Some(v) => Json::number(v)
+              Some(v) => double_to_json(v)
               None => Json::null()
             },
           ),
@@ -452,7 +483,10 @@ pub fn range_metrics_to_json(m : @engine.RangeMetricsResult) -> Json {
       )
     }
     series_items.push(
-      json_obj([("labels", Json::object(lbls)), ("points", Json::array(pts))]),
+      json_obj([
+        ("labels", named_values_to_json(s.labels)),
+        ("points", Json::array(pts)),
+      ]),
     )
   }
   json_obj([
@@ -797,7 +831,7 @@ pub fn render_store_stats(store : @model.TraceStore) -> String {
       }
     }
     buf.write_string(
-      "  - \{tr.trace_id} | \{tr.root_service_name}:\{tr.root_name} | \{@model.format_duration_ns(tr.trace_duration_ns)} | \{tr.spans.length()} spans | \{errs} errors\n",
+      "  - \{tr.trace_id} | \{@model.root_label(tr.root_service_name, tr.root_name)} | \{@model.format_duration_ns(tr.trace_duration_ns)} | \{tr.spans.length()} spans | \{errs} errors\n",
     )
   }
   buf.to_string()

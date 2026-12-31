@@ -1,5 +1,5 @@
 ///|
-/// Build a 4-level distributed trace tree for TraceQL v2 spec conformance tests:
+/// Build a 4-level distributed trace tree for TraceQL spec conformance tests:
 ///   root (edge, 1000ms)
 ///    ├── auth (auth-svc, 100ms, Ok)
 ///    └── checkout (checkout-svc, 800ms, Error)
@@ -267,12 +267,12 @@ test "conformance: parenthesized spanset (A || B) > C returns RHS [n5]" {
 }
 
 ///|
-test "conformance: unscoped attribute precedence span > instrumentation > resource" {
+test "conformance: unscoped attribute names read the span, then the resource" {
   let store = make_deep_tree_store()
   // `.shared.key` resolves to span ("from-span")
   match
     @moontraceql.execute(
-      store, "{ .shared.key = \"from-span\" && instrumentation.shared.key = \"from-inst\" && resource.shared.key = \"from-resource\" && .inst.only = \"yes\" && .region = \"us-east-1\" }",
+      store, "{ .shared.key = \"from-span\" && instrumentation.shared.key = \"from-inst\" && resource.shared.key = \"from-resource\" && instrumentation.inst.only = \"yes\" && .region = \"us-east-1\" }",
     ) {
     TraceResults(r) => {
       assert_eq(r.length(), 1)
@@ -287,7 +287,7 @@ test "conformance: instrumentation intrinsics and scope lookup" {
   let store = make_deep_tree_store()
   match
     @moontraceql.execute(
-      store, "{ instrumentation:name = \"otel-edge\" && instrumentation:version = \"2.0.1\" && instrumentation.name = \"otel-edge\" }",
+      store, "{ instrumentation:name = \"otel-edge\" && instrumentation:version = \"2.0.1\" }",
     ) {
     TraceResults(r) => {
       assert_eq(r.length(), 1)
@@ -308,8 +308,16 @@ test "conformance: nil-aware regex !~ and comparison semantics" {
     }
     _ => fail("Expected TraceResults")
   }
-  // `!(parent != nil)` matches ONLY root n0
-  match @moontraceql.execute(store, "{ !(parent != nil) }") {
+  // `nestedSetParent < 0` matches ONLY root n0
+  match @moontraceql.execute(store, "{ nestedSetParent < 0 }") {
+    TraceResults(r) => {
+      assert_eq(r.length(), 1)
+      assert_eq(r[0].matched_span_ids, ["n0"])
+    }
+    _ => fail("Expected TraceResults")
+  }
+  // and so does `!(parent != nil)`, which Tempo v2.9.5 rejects
+  match @moontraceql.execute(store, "{ !(parent != nil) }", dialect=Extended) {
     TraceResults(r) => {
       assert_eq(r.length(), 1)
       assert_eq(r[0].matched_span_ids, ["n0"])
@@ -323,7 +331,7 @@ test "conformance: int/float equality, status/kind enum matching, and duration a
   let store = make_deep_tree_store()
   match
     @moontraceql.execute(
-      store, "{ span.weight = 2 && status = error && kind = server && duration * 2 = 2s && duration / 2 = 500ms && duration + 500ms = 1.5s }",
+      store, "{ span.weight = 2.0 && status = error && kind = server && duration * 2 = 2s && duration / 2 = 500ms && duration + 500ms = 1.5s }",
     ) {
     TraceResults(r) => {
       assert_eq(r.length(), 1)
@@ -355,18 +363,12 @@ test "conformance: numeric histogram_over_time on non-duration attribute" {
     @moontraceql.execute(
       store, "{ span.retries != nil } | histogram_over_time(span.retries)",
     ) {
-    MetricResults(m) => {
-      assert_eq(m.series.length(), 1)
-      assert_eq(m.series[0].sample_count, 2)
-      assert_eq(m.series[0].matched_span_count, 5)
-      assert_eq(m.series[0].formatted_value, "2 samples")
-      // Tempo v2.9.5 Log2 bucketizer: values [0, 1, 0, 3, 2] -> >=2 values [2, 3] bucket into 2 and 4
-      assert_eq(m.series[0].buckets.length(), 2)
-      assert_eq(m.series[0].buckets[0].le_label, "2")
-      assert_eq(m.series[0].buckets[0].count, 1)
-      assert_eq(m.series[0].buckets[1].le_label, "4")
-      assert_eq(m.series[0].buckets[1].count, 1)
-    }
+    MetricResults(m) =>
+      // One series per power-of-two bucket; values below 2 have no bucket
+      assert_eq(m.series.map(s => (s.labels, s.value)), [
+        ([("__bucket", Float(2.0))], Some(1.0)),
+        ([("__bucket", Float(4.0))], Some(1.0)),
+      ])
     _ => fail("Expected MetricResults")
   }
 }
@@ -380,10 +382,10 @@ test "conformance: quantile_over_time at p0, p50, p100 across multi-label group"
     ) {
     MetricResults(m) => {
       assert_eq(m.series.length(), 2) // error & ok
-      // Tempo v2.9.5 Log2 buckets for Ok spans [50ms, 100ms]: 2^26 ns (67.11ms) and 2^27 ns (134.22ms)
+      // The shortest Ok span is redis with 50ms, in the bucket that ends at 2^26 ns
       let mut found_ok = false
       for i = 0; i < m.series.length(); i = i + 1 {
-        if m.series[i].labels[0].1 == "ok" {
+        if m.series[i].labels[0].1 == Str("ok") {
           assert_eq(m.series[i].formatted_value, "67.11ms")
           found_ok = true
         }
@@ -473,7 +475,7 @@ test "conformance: unary negation, boolean !, and case-insensitive regex in quer
   let store = make_deep_tree_store()
   match
     @moontraceql.execute(
-      store, "{ !(status = ok) && statusMessage =~ \"(?i)CHECKOUT FAILED\" && -10 < 0 }",
+      store, "{ status != ok && statusMessage =~ \"(?i)CHECKOUT FAILED\" && -10 < 0 }",
     ) {
     TraceResults(r) => {
       assert_eq(r.length(), 1)

@@ -1,0 +1,11 @@
+import {
+  "moonbitlang/core/string",
+  "baijl9924/moontraceql" @tql,
+  "baijl9924/moontraceql/engine",
+  "baijl9924/moontraceql/linter",
+  "baijl9924/moontraceql/model",
+}
+
+import {
+  "moonbitlang/core/json",
+} for "test"

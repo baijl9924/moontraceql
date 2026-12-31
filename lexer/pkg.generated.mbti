@@ -8,6 +8,8 @@ import {
 // Values
 pub fn format_diagnostic(String, SourceSpan, String) -> String
 
+pub fn is_attr_terminator(Char) -> Bool
+
 pub fn tokenize(String) -> Array[Token] raise LexError
 
 // Errors
@@ -48,6 +50,7 @@ pub(all) enum TokenKind {
   Dot
   Pipe
   Ident(String)
+  AttrName(String)
   StringLit(String)
   IntLit(Int64)
   FloatLit(Double)

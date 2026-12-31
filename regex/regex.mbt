@@ -83,10 +83,10 @@ pub fn Regex::instruction_count(self : Regex) -> Int32 {
 }
 
 ///|
-const MAX_PATTERN_LEN : Int32 = 4096
+const MAX_PATTERN_LEN : Int32 = 65536
 
 ///|
-const MAX_GROUP_DEPTH : Int32 = 64
+const MAX_GROUP_DEPTH : Int32 = 200
 
 ///|
 priv struct Parser {
@@ -98,19 +98,22 @@ priv struct Parser {
   mut ungreedy : Bool
   mut has_meta : Bool
   mut group_depth : Int32
+  /// The last atom was an inline flag group such as `(?i)`
+  mut at_flag_group : Bool
 }
 
 ///|
-fn Parser::new(pattern : String, dot_matches_nl : Bool) -> Parser {
+fn Parser::new(pattern : String, dot_matches_newline : Bool) -> Parser {
   {
     chars: pattern.to_array(),
     pos: 0,
     case_insensitive: false,
     multiline: false,
-    dot_matches_nl,
+    dot_matches_nl: dot_matches_newline,
     ungreedy: false,
     has_meta: false,
     group_depth: 0,
+    at_flag_group: false,
   }
 }
 
@@ -184,57 +187,60 @@ fn Parser::parse_concat(self : Parser) -> Node raise RegexError {
 }
 
 ///|
+/// Parses an atom with at most one repetition operator. Stacked operators such
+/// as `a**` or `a{2}{3}` are errors in RE2 syntax, not nested repetitions.
 fn Parser::parse_quantified(self : Parser) -> Node raise RegexError {
-  let mut atom = self.parse_atom()
+  let start = self.pos
+  let atom = self.parse_atom()
+  let mut result = atom
+  let mut operators = 0
   while true {
-    match self.peek() {
-      Some('*') => {
-        self.has_meta = true
+    let bounds : (Int32, Int32?)? = match self.peek() {
+      Some('*') => Some((0, None))
+      Some('+') => Some((1, None))
+      Some('?') => Some((0, Some(1)))
+      _ => None
+    }
+    let (min_rep, max_rep) = match bounds {
+      Some(b) => {
         ignore(self.advance())
-        if self.peek() == Some('?') {
-          ignore(self.advance())
-        }
-        atom = Repeat(atom, 0, None)
+        b
       }
-      Some('+') => {
-        self.has_meta = true
-        ignore(self.advance())
-        if self.peek() == Some('?') {
-          ignore(self.advance())
-        }
-        atom = Repeat(atom, 1, None)
-      }
-      Some('?') => {
-        self.has_meta = true
-        ignore(self.advance())
-        if self.peek() == Some('?') {
-          ignore(self.advance())
-        }
-        atom = Repeat(atom, 0, Some(1))
-      }
-      Some('{') => {
+      None => {
         let saved = self.pos
-        match self.try_parse_brace_quantifier() {
-          Some((min_rep, max_rep)) => {
-            self.has_meta = true
-            if self.peek() == Some('?') {
-              ignore(self.advance())
-            }
-            atom = match (atom, min_rep, max_rep) {
-              (Empty, _, _) | (_, 0, Some(0)) => Empty
-              _ => Repeat(atom, min_rep, max_rep)
-            }
-          }
+        let braces = if self.peek() == Some('{') {
+          self.try_parse_brace_quantifier()
+        } else {
+          None
+        }
+        match braces {
+          Some(b) => b
           None => {
             self.pos = saved
             break
           }
         }
       }
-      _ => break
+    }
+    self.has_meta = true
+    operators = operators + 1
+    if operators > 1 {
+      raise InvalidPattern("Invalid nested repetition operator", start)
+    }
+    if self.at_flag_group {
+      raise InvalidPattern("Nothing to repeat", start)
+    }
+    // A trailing `?` only changes match preference, not what matches
+    if self.peek() == Some('?') {
+      ignore(self.advance())
+    }
+    result = match (atom, max_rep) {
+      (Empty, _) | (_, Some(0)) => Empty
+      _ => Repeat(atom, min_rep, max_rep)
     }
   }
-  atom
+  self.at_flag_group = false
+  result
 }
 
 ///|
@@ -339,9 +345,12 @@ fn Parser::parse_atom(self : Parser) -> Node raise RegexError {
         ignore(self.advance())
         match self.peek() {
           Some(':') => ignore(self.advance())
-          Some('P') if self.peek_at(1) == Some('<') => {
-            // RE2 named capture group `(?P<name>...)`
-            ignore(self.advance()) // 'P'
+          Some('P' | '<' as opener) if opener == '<' ||
+            self.peek_at(1) == Some('<') => {
+            // Named capture group: `(?P<name>...)` or `(?<name>...)`
+            if opener == 'P' {
+              ignore(self.advance())
+            }
             ignore(self.advance()) // '<'
             let mut name_len = 0
             while true {
@@ -412,7 +421,7 @@ fn Parser::parse_atom(self : Parser) -> Node raise RegexError {
                   neg = true
                 }
                 Some(')') => {
-                  if !saw_flag || (neg && !saw_neg_flag) {
+                  if neg && !saw_neg_flag {
                     raise InvalidPattern("Invalid group flag syntax", self.pos)
                   }
                   ignore(self.advance())
@@ -435,6 +444,7 @@ fn Parser::parse_atom(self : Parser) -> Node raise RegexError {
       }
       if is_inline_flag_only {
         // Inline flag `(?i)` / `(?m)` / `(?s)` / `(?U)` applies to remainder of enclosing group.
+        self.at_flag_group = true
         return Empty
       }
       if self.group_depth >= MAX_GROUP_DEPTH {
@@ -445,6 +455,7 @@ fn Parser::parse_atom(self : Parser) -> Node raise RegexError {
       }
       self.group_depth = self.group_depth + 1
       let inner = self.parse_alt()
+      self.at_flag_group = false
       self.group_depth = self.group_depth - 1
       if self.advance() != Some(')') {
         raise InvalidPattern("Unclosed group `(`", start)
@@ -465,6 +476,14 @@ fn Parser::parse_atom(self : Parser) -> Node raise RegexError {
     }
     Some('*') | Some('+') | Some('?') =>
       raise InvalidPattern("Nothing to repeat", start)
+    Some('{') => {
+      self.pos = start
+      if self.try_parse_brace_quantifier() is Some(_) {
+        raise InvalidPattern("Nothing to repeat", start)
+      }
+      self.pos = start + 1
+      Matcher(Single('{', false))
+    }
     Some(')') => raise InvalidPattern("Unmatched closing `)`", start)
     Some(c) => Matcher(Single(c, self.case_insensitive))
   }
@@ -540,41 +559,11 @@ fn Parser::parse_hex_escape(
 }
 
 ///|
-fn is_valid_unicode_prop(name : String) -> Bool {
-  match name {
-    "L"
-    | "Letter"
-    | "Lu"
-    | "Ll"
-    | "N"
-    | "Number"
-    | "Nd"
-    | "Digit"
-    | "P"
-    | "Punct"
-    | "S"
-    | "Symbol"
-    | "Z"
-    | "Space"
-    | "C"
-    | "Control"
-    | "Han"
-    | "Latin"
-    | "Greek"
-    | "Cyrillic"
-    | "Hiragana"
-    | "Katakana"
-    | "ASCII" => true
-    _ => false
-  }
-}
-
-///|
 fn Parser::parse_unicode_prop_name(
   self : Parser,
   start : Int32,
 ) -> String raise RegexError {
-  if self.peek() == Some('{') {
+  let name = if self.peek() == Some('{') {
     ignore(self.advance())
     let buf = StringBuilder()
     while true {
@@ -584,22 +573,52 @@ fn Parser::parse_unicode_prop_name(
         Some(c) => buf.write_char(c)
       }
     }
-    let name = buf.to_string()
-    if !is_valid_unicode_prop(name) {
-      raise InvalidPattern("Unknown Unicode property `\{name}`", start)
-    }
-    name
+    buf.to_string()
   } else {
     match self.advance() {
-      Some(c) => {
-        let name = c.to_string()
-        if !is_valid_unicode_prop(name) {
-          raise InvalidPattern("Unknown Unicode property `\{name}`", start)
-        }
-        name
-      }
+      Some(c) => c.to_string()
       None => raise InvalidPattern("Truncated `\\p` property", start)
     }
+  }
+  // `\p{^Greek}` negates the property
+  let bare = if name.has_prefix("^") { name[1:].to_owned() } else { name }
+  if unicode_property(bare) is None {
+    raise InvalidPattern("Unknown Unicode property `\{name}`", start)
+  }
+  name
+}
+
+///|
+/// Character meant by `\` followed by `first`: an octal code or escaped ASCII
+/// punctuation. Any other letter or digit is an unknown escape.
+fn Parser::parse_literal_escape(
+  self : Parser,
+  first : Char,
+  start : Int32,
+) -> Char raise RegexError {
+  match first {
+    '0'..<='7' => {
+      // A lone `\1` would be a backreference
+      if first != '0' && !(self.peek() is Some('0'..<='7')) {
+        raise InvalidPattern("Backreferences are not supported", start)
+      }
+      let mut code = first.to_int() - '0'.to_int()
+      for _i = 0; _i < 2; _i = _i + 1 {
+        match self.peek() {
+          Some('0'..<='7' as d) => {
+            code = code * 8 + d.to_int() - '0'.to_int()
+            ignore(self.advance())
+          }
+          _ => break
+        }
+      }
+      code.unsafe_to_char()
+    }
+    '8' | '9' | 'a'..<='z' | 'A'..<='Z' =>
+      raise InvalidPattern("Unknown escape sequence", start)
+    c if c.to_int() >= 0x80 =>
+      raise InvalidPattern("Unknown escape sequence", start)
+    c => c
   }
 }
 
@@ -698,11 +717,10 @@ fn Parser::parse_escape(self : Parser, start : Int32) -> Node raise RegexError {
         Concat(parts)
       }
     }
-    Some(c) if (c >= '1' && c <= '9') ||
-      (c >= 'a' && c <= 'z') ||
-      (c >= 'A' && c <= 'Z') =>
-      raise InvalidPattern("Invalid escape sequence `\\\{c}`", start)
-    Some(c) => Matcher(Single(c, self.case_insensitive))
+    Some(c) =>
+      Matcher(
+        Single(self.parse_literal_escape(c, start), self.case_insensitive),
+      )
   }
 }
 
@@ -937,17 +955,20 @@ fn Parser::parse_class_item(
           let name = self.parse_unicode_prop_name(start)
           ([], [(name, true)])
         }
-        Some(c) => ([(c, c)], [])
+        Some(c) => {
+          let ch = self.parse_literal_escape(c, start)
+          ([(ch, ch)], [])
+        }
       }
     Some(c) => ([(c, c)], [])
   }
 }
 
 ///|
-const MAX_NFA_INSTRUCTIONS : Int32 = 8192
+const MAX_NFA_INSTRUCTIONS : Int32 = 65536
 
 ///|
-const MAX_EMIT_STEPS : Int32 = 16384
+const MAX_EMIT_STEPS : Int32 = 131072
 
 ///|
 fn check_emit_budget(
@@ -1052,12 +1073,31 @@ fn emit_node(
 }
 
 ///|
-/// Compiles a TraceQL / RE2 regular expression into a bounded linear-time Thompson NFA.
-/// Pass `dot_matches_nl=true` for TraceQL / PromQL default `(?s)` semantics (where `.`
-/// matches newlines unless disabled with `(?-s)`).
+/// Largest number of copies that nested `{n}` repetitions may ask for, the
+/// limit that RE2-syntax engines share.
+const MAX_REPEAT : Int32 = 1000
+
+///|
+/// Checks that nested counted repetitions multiply to at most `budget`.
+fn repeats_within(node : Node, budget : Int32) -> Bool {
+  match node {
+    Repeat(inner, min_rep, max_rep) => {
+      let copies = max_rep.unwrap_or(min_rep)
+      copies <= budget &&
+      repeats_within(inner, if copies > 1 { budget / copies } else { budget })
+    }
+    Concat(parts) | Alt(parts) =>
+      parts.iter().all(fn(p) { repeats_within(p, budget) })
+    _ => true
+  }
+}
+
+///|
+/// Compiles an RE2-syntax pattern into a linear-time matcher. TraceQL patterns
+/// let `.` match line breaks, which `dot_matches_newline` turns on.
 pub fn Regex::compile(
   pattern : String,
-  dot_matches_nl~ : Bool = false,
+  dot_matches_newline~ : Bool = false,
 ) -> Regex raise RegexError {
   if pattern.length() > MAX_PATTERN_LEN {
     raise InvalidPattern(
@@ -1065,10 +1105,16 @@ pub fn Regex::compile(
       0,
     )
   }
-  let parser = Parser::new(pattern, dot_matches_nl)
+  let parser = Parser::new(pattern, dot_matches_newline)
   let ast = parser.parse_alt()
   if parser.pos < parser.chars.length() {
     raise InvalidPattern("Unexpected trailing token", parser.pos)
+  }
+  if !repeats_within(ast, MAX_REPEAT) {
+    raise InvalidPattern(
+      "Nested repetitions exceed \{MAX_REPEAT} copies in total",
+      0,
+    )
   }
   let program : Array[Inst] = []
   let steps : Ref[Int32] = Ref(0)
@@ -1078,99 +1124,40 @@ pub fn Regex::compile(
 }
 
 ///|
-/// Unicode-aware case folding for ASCII, Latin-1 Supplement, Greek, and Cyrillic.
-fn fold_char(c : Char) -> Char {
-  let code = c.to_int()
-  if code >= 0x41 && code <= 0x5A {
-    Int32::unsafe_to_char(code + 32)
-  } else if (code >= 0xC0 && code <= 0xD6) || (code >= 0xD8 && code <= 0xDE) {
-    Int32::unsafe_to_char(code + 32)
-  } else if (code >= 0x0391 && code <= 0x03A1) ||
-    (code >= 0x03A3 && code <= 0x03AB) {
-    Int32::unsafe_to_char(code + 32)
-  } else if code >= 0x0410 && code <= 0x042F {
-    Int32::unsafe_to_char(code + 32)
-  } else {
-    c
-  }
-}
-
-///|
-fn matches_unicode_prop(name : String, ch : Char) -> Bool {
-  let cp = ch.to_int()
-  match name {
-    "ASCII" => cp <= 0x7F
-    "Lu" =>
-      (cp >= 0x41 && cp <= 0x5A) ||
-      (cp >= 0xC0 && cp <= 0xD6) ||
-      (cp >= 0xD8 && cp <= 0xDE) ||
-      (cp >= 0x0391 && cp <= 0x03A1) ||
-      (cp >= 0x03A3 && cp <= 0x03AB) ||
-      (cp >= 0x0410 && cp <= 0x042F)
-    "Ll" =>
-      (cp >= 0x61 && cp <= 0x7A) ||
-      (cp >= 0xDF && cp <= 0xF6) ||
-      (cp >= 0xF8 && cp <= 0xFF) ||
-      (cp >= 0x03B1 && cp <= 0x03C9) ||
-      (cp >= 0x0430 && cp <= 0x044F)
-    "Latin" =>
-      (cp >= 0x41 && cp <= 0x5A) ||
-      (cp >= 0x61 && cp <= 0x7A) ||
-      (cp >= 0xC0 && cp <= 0x024F)
-    "Greek" => cp >= 0x0370 && cp <= 0x03FF
-    "Cyrillic" => cp >= 0x0400 && cp <= 0x04FF
-    "Han" =>
-      (cp >= 0x4E00 && cp <= 0x9FFF) ||
-      (cp >= 0x3400 && cp <= 0x4DBF) ||
-      (cp >= 0xF900 && cp <= 0xFAFF)
-    "Hiragana" => cp >= 0x3040 && cp <= 0x309F
-    "Katakana" => cp >= 0x30A0 && cp <= 0x30FF
-    "L" | "Letter" =>
-      matches_unicode_prop("Latin", ch) ||
-      matches_unicode_prop("Greek", ch) ||
-      matches_unicode_prop("Cyrillic", ch) ||
-      matches_unicode_prop("Han", ch) ||
-      matches_unicode_prop("Hiragana", ch) ||
-      matches_unicode_prop("Katakana", ch) ||
-      (cp >= 0xAC00 && cp <= 0xD7AF)
-    "Nd" | "Digit" =>
-      (cp >= 0x30 && cp <= 0x39) || (cp >= 0xFF10 && cp <= 0xFF19)
-    "N" | "Number" =>
-      matches_unicode_prop("Nd", ch) ||
-      (cp >= 0x2150 && cp <= 0x218F) ||
-      (cp >= 0x00B2 && cp <= 0x00B3) ||
-      cp == 0x00B9
-    "Z" | "Space" =>
-      cp == 0x20 || cp == 0xA0 || cp == 0x3000 || (cp >= 0x2000 && cp <= 0x200A)
-    "C" | "Control" => (cp >= 0x00 && cp <= 0x1F) || (cp >= 0x7F && cp <= 0x9F)
-    "P" | "Punct" =>
-      (cp >= 0x21 && cp <= 0x2F) ||
-      (cp >= 0x3A && cp <= 0x40) ||
-      (cp >= 0x5B && cp <= 0x60) ||
-      (cp >= 0x7B && cp <= 0x7E) ||
-      (cp >= 0x2000 && cp <= 0x206F) ||
-      (cp >= 0x3001 && cp <= 0x303F) ||
-      (cp >= 0xFF01 && cp <= 0xFF0F)
-    "S" | "Symbol" =>
-      cp == 0x24 ||
-      cp == 0x2B ||
-      (cp >= 0x3C && cp <= 0x3E) ||
-      cp == 0x5E ||
-      cp == 0x60 ||
-      cp == 0x7C ||
-      cp == 0x7E ||
-      (cp >= 0x2190 && cp <= 0x2BFF) ||
-      (cp >= 0x1F300 && cp <= 0x1FAFF)
-    _ => false
-  }
-}
-
-///|
 fn is_word_char(ch : Char) -> Bool {
   (ch >= 'a' && ch <= 'z') ||
   (ch >= 'A' && ch <= 'Z') ||
   (ch >= '0' && ch <= '9') ||
   ch == '_'
+}
+
+///|
+/// True when any of the given equivalent characters is listed in the class.
+fn class_contains(
+  ranges : Array[(Char, Char)],
+  props : Array[(String, Bool)],
+  variants : Array[Char],
+) -> Bool {
+  for ch in variants {
+    for range in ranges {
+      if ch >= range.0 && ch <= range.1 {
+        return true
+      }
+    }
+  }
+  for prop in props {
+    let (name, is_complement) = prop
+    let caret = name.has_prefix("^")
+    let bare = if caret { name[1:].to_owned() } else { name }
+    let in_class = match unicode_property(bare) {
+      Some(set) => variants.iter().any(fn(ch) { set.contains(ch.to_int()) })
+      None => false
+    }
+    if in_class != (is_complement != caret) {
+      return true
+    }
+  }
+  false
 }
 
 ///|
@@ -1184,37 +1171,12 @@ fn matches_char(m : CharMatcher, ch : Char) -> Bool {
         ch == target
       }
     Class(negated, ranges, props, ci) => {
-      let c = if ci { fold_char(ch) } else { ch }
-      let mut hit = false
-      for i = 0; i < ranges.length(); i = i + 1 {
-        let (lo, hi) = ranges[i]
-        let rlo = if ci { fold_char(lo) } else { lo }
-        let rhi = if ci { fold_char(hi) } else { hi }
-        if c >= rlo && c <= rhi {
-          hit = true
-          break
-        }
-      }
-      if !hit {
-        for i = 0; i < props.length(); i = i + 1 {
-          let (pname, pneg) = props[i]
-          let pm = if ci && (pname == "Lu" || pname == "Ll") {
-            matches_unicode_prop("Lu", ch) || matches_unicode_prop("Ll", ch)
-          } else {
-            matches_unicode_prop(pname, ch)
-          }
-          let ok = if pneg { !pm } else { pm }
-          if ok {
-            hit = true
-            break
-          }
-        }
-      }
-      if negated {
-        !hit
+      let hit = if ci {
+        class_contains(ranges, props, fold_orbit(ch))
       } else {
-        hit
+        class_contains(ranges, props, [ch])
       }
+      hit != negated
     }
   }
 }

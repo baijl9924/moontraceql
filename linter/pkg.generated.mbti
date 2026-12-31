@@ -4,13 +4,14 @@ package "baijl9924/moontraceql/linter"
 import {
   "baijl9924/moontraceql/ast",
   "baijl9924/moontraceql/lexer",
+  "baijl9924/moontraceql/semantics",
   "moonbitlang/core/debug",
 }
 
 // Values
 pub fn has_errors(Array[Diagnostic]) -> Bool
 
-pub fn lint(@ast.Query, strict_tempo? : Bool) -> Array[Diagnostic]
+pub fn lint(@ast.Query, dialect? : @semantics.Dialect) -> Array[Diagnostic]
 
 // Errors
 

@@ -138,7 +138,7 @@ test "evaluate basic selector, intrinsics, events, and parent scope" {
   let q = @parser.parse(
     "{ event:name = \"exception\" && event.exception.type = \"TimeoutError\" && parent.resource.service.name = \"api-gateway\" }",
   )
-  match @engine.eval(store, q) {
+  match @engine.eval(store, q, dialect=Extended) {
     TraceResults(res) => {
       assert_eq(res.length(), 1)
       assert_eq(res[0].trace_id, "trace-checkout-err")
@@ -249,8 +249,8 @@ test "evaluate TraceQL metrics: count_over_time, quantile_over_time, and histogr
   match @engine.eval(store, q_p95) {
     MetricResults(m) => {
       assert_eq(m.series.length(), 1)
-      // payment-svc durations: 60ms (bucket 2^26 ns = 67.108864ms) and 340ms (bucket 2^29 ns = 536.870912ms)
-      // Tempo v2.9.5 Log2 quantile at p=0.5: rank = ceil(0.5 * 2) = 1 -> 67.108864ms
+      // 60ms and 340ms: Tempo reads quantiles off power-of-two buckets, and the
+      // lower half ends at 2^26 ns
       assert_eq(m.series[0].formatted_value, "67.11ms")
     }
     _ => fail("Expected MetricResults")
@@ -260,14 +260,11 @@ test "evaluate TraceQL metrics: count_over_time, quantile_over_time, and histogr
     "{ resource.service.name = \"payment-svc\" } | histogram_over_time(duration)",
   )
   match @engine.eval(store, q_hist) {
-    MetricResults(m) => {
-      assert_eq(m.series.length(), 1)
-      assert_eq(m.series[0].buckets.length(), 2)
-      assert_eq(m.series[0].buckets[0].le_label, "0.067108864")
-      assert_eq(m.series[0].buckets[0].count, 1)
-      assert_eq(m.series[0].buckets[1].le_label, "0.536870912")
-      assert_eq(m.series[0].buckets[1].count, 1)
-    }
+    MetricResults(m) =>
+      assert_eq(m.series.map(s => s.labels), [
+        [("__bucket", Float(0.067108864))],
+        [("__bucket", Float(0.536870912))],
+      ])
     _ => fail("Expected MetricResults")
   }
 }
@@ -377,6 +374,7 @@ test "evaluate root intrinsics, childCount, arithmetic, unscoped lookup, and by/
       @parser.parse(
         "{ !(parent != nil) && childCount >= 2 && traceDuration > 400ms }",
       ),
+      dialect=Extended,
     ) {
     TraceResults(res) => assert_eq(res.length(), 2) // trace-checkout-err & trace-agent-1
     _ => fail("Expected TraceResults")
@@ -389,6 +387,7 @@ test "evaluate root intrinsics, childCount, arithmetic, unscoped lookup, and by/
       @parser.parse(
         "{ parent.duration - duration > 50ms && span.retries + 1 = 4 }",
       ),
+      dialect=Extended,
     ) {
     TraceResults(res) => {
       assert_eq(res.length(), 1)

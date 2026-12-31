@@ -38,7 +38,7 @@ test "Regex::compile rejects nested quantifier bombs cleanly" {
   }
   match res {
     Err(InvalidPattern(msg, _)) =>
-      assert_true(msg.contains("instruction limit"))
+      assert_true(msg.contains("Nested repetitions exceed 1000 copies"))
     _ => fail("Expected InvalidPattern for quantifier bomb")
   }
 }

@@ -8,6 +8,12 @@ import {
 }
 
 // Values
+pub fn aggregate_label(AggregateFunc, FieldExpr?) -> String
+
+pub fn attr_label(AttributeRef) -> String
+
+pub fn expr_label(FieldExpr) -> String
+
 pub fn format_attr_ref(AttributeRef) -> String
 
 pub fn format_binary_op(BinaryOp) -> String
@@ -23,6 +29,8 @@ pub fn format_literal(@model.AttrValue) -> String
 pub fn format_query(Query) -> String
 
 pub fn format_scalar_expr(ScalarExpr) -> String
+
+pub fn format_scope_prefix(AttrScope) -> String
 
 pub fn format_spanset(SpansetExpr) -> String
 
@@ -56,8 +64,9 @@ pub(all) enum AttrScope {
 pub(all) enum AttributeRef {
   IntrinsicRef(Intrinsic)
   ScopedAttr(AttrScope, String)
-  ParentIntrinsic(Intrinsic)
+  ParentIntrinsic(Intrinsic, String)
   ParentScopedAttr(AttrScope, String)
+  ParentAttr(String)
 }
 
 #derive(Eq, @debug.Debug)

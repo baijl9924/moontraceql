@@ -1,145 +1,208 @@
-# MoonTraceQL (`baijl9924/moontraceql`, v0.3.1)
+# MoonTraceQL
 
-Pure-MoonBit TraceQL query engine aligned with Grafana Tempo `v2.9.5` language semantics for OpenTelemetry OTLP, Jaeger JSON, and Zipkin v2 traces. Bundles a static semantic validator and linter (`--strict-tempo`), canonical formatter, reusable `CompiledQuery` API, bounded Go RE2-compatible Thompson NFA regex engine, configurable `EvalLimits`, cross-trace `span.links` lookup, critical-path analyzer, trace latency diff tool, cross-target CLI, and browser playground. Zero external dependencies beyond `moonbitlang/core`, zero C FFI, compiling cleanly to `wasm-gc`, `wasm`, `js`, and `native`.
+[![CI](https://github.com/baijl9924/moontraceql/actions/workflows/ci.yml/badge.svg)](https://github.com/baijl9924/moontraceql/actions/workflows/ci.yml)
 
-Live interactive browser playground (compiled from MoonBit `web/` to client-side ESM JS):
-https://baijl9924.github.io/moontraceql/
+[中文说明](./README.zh.md) · [Playground](https://baijl9924.github.io/moontraceql/) · [mooncakes.io](https://mooncakes.io/docs/baijl9924/moontraceql)
 
-## Try It in One Command
+MoonTraceQL runs [TraceQL](https://grafana.com/docs/tempo/v2.9.x/traceql/) on trace
+files and gives the answers Grafana Tempo v2.9.5 would give, without a Tempo server.
+It is written in MoonBit, has no dependencies beyond the standard library, and builds
+for Wasm GC, Wasm, JavaScript and native.
 
-Given an OpenTelemetry Collector NDJSON export containing checkout failures and AI Agent MCP tool calls (`examples/collector_export.ndjson`), isolate the single failing PostgreSQL leaf span beneath `api-gateway` and enforce strict Grafana Tempo `v2.9.5` syntax validation:
+Use it to
+
+- check in CI that the traces exported by a test run contain the spans you expect;
+- find out why a Grafana panel or alert that uses TraceQL stays empty;
+- analyze an OTLP, Jaeger or Zipkin export on a laptop or in a browser, where the
+  data must not leave the machine;
+- embed trace search in a MoonBit program.
+
+## Example
+
+A checkout failed. Which database call below the gateway caused it?
 
 ```bash
-moon run --target native cmd/cli -- query --strict-tempo --file examples/collector_export.ndjson \
-  '{ resource.service.name = "api-gateway" } >> { span.db.system = "postgresql" && span:status = error } | count() = 1 | select(resource.service.name, name, span:duration)'
+moon run --target native cmd/cli -- query --file examples/collector_export.ndjson \
+  '{ resource.service.name = "api-gateway" } >> { span.db.system = "postgresql" && span:status = error } | select(name, span:duration)'
 ```
-
-Output:
 
 ```text
 Matched 1 trace(s):
   [1] trace=tr-checkout-502 root=api-gateway:POST /api/v2/checkout total=620ms matched_spans=1
-      - span=db-01 (postgres-ledger:SELECT ledger FOR UPDATE) dur=440ms status=error | resource.service.name=postgres-ledger, name=SELECT ledger FOR UPDATE, duration=440ms
+      - span=db-01 (postgres-ledger:SELECT ledger FOR UPDATE) dur=440ms status=error | name=SELECT ledger FOR UPDATE, duration=440ms
 ```
 
-To also return the ancestor context span (`gw-01`), use the bilateral union operator `&>>` (`{ ... } &>> { ... } | count() = 2`).
+Add `--expect 1` and the command fails unless exactly one trace matches, which makes it
+a check for CI; `--expect none` and `--expect some` work too.
 
-## Grafana Tempo v2.9.5 Compatibility
+The next query looks reasonable, and the file has a failed request with status code
+502. Why does Tempo find nothing?
 
-MoonTraceQL `v0.3.1` delivers complete language compatibility with Grafana Tempo `v2.9.5` TraceQL across lexing, grammar, precedence, static validation, spanset and structural execution (including both spanset-level `{ A } && { B }` and filter-level boolean `&&` with zero caveats), OTLP `arrayValue` matching, two-stage TraceQL Metrics, and query hints. All grammar, lexing, runtime, and metrics items open in `v0.2.0` are implemented and verified via external black-box differential runs under `strict_tempo=true` (full clause-by-clause ledger in [CONFORMANCE.md](./CONFORMANCE.md)):
+```bash
+moon run --target native cmd/cli -- query --file examples/collector_export.ndjson \
+  '{ !(span:status = ok) && 400 <= span.http.status_code }'
+```
 
-- Valid search, parse, and validation parity (`strict_tempo=true`): `5,189 / 5,189` (`100.00%`, 0 status diffs, 0 span-match diffs).
-- Canonical formatter semantic invariance and idempotence (`strict_tempo=true`): `5,189 / 5,189` (`100.00%`, exact 1:1 coverage of all valid queries).
-- Negative and invalid rejection parity (`strict_tempo=true`): `258 / 260` (`99.23%`; the 2 differences are `childCount` inside metrics clauses, which Tempo `v2.9.5` rejects in search yet skips validating in metrics while MoonTraceQL `strict_tempo=true` rejects consistently with `E007`).
-- TraceQL Metrics numeric parity (`strict_tempo=true`, `< 1e-9` tolerance): `260 / 260` (`100.00%`) across `count_over_time`, `avg_over_time`, `min_over_time`, `max_over_time`, `sum_over_time`, single and multi-quantile `quantile_over_time` (including non-adjacent power-of-2 bucket gaps), `histogram_over_time`, `by(...)`, `topk`, `bottomk`, and structural+metrics.
-- Go `regexp` (RE2) differential parity: `520 / 520` (`100.00%`) across flags `(?imsU)`, `(?-s)`, `(?i:...)`, `(?P<name>...)`, `\p{...}`/`\P{...}`, POSIX classes, `\b`/`\B`/`\A`/`\z`, `\Q...\E`, `\x{...}`, and invalid syntax / PCRE backreference (`\1`) / lookaround rejections.
+```text
+Matched 0 trace(s):
 
-| Area | Implemented Behavior | Operational Notes |
-| :--- | :--- | :--- |
-| Spanset model and structural operators | First-class grouped spanset pipeline model (`Array[EvalSpanset]`). Both spanset-level (`{ A } && { B }`, `{ A } \|\| { B }`) and filter-level (`{ .a && .b }`) logical operators share equal precedence and associate left-to-right; spanset `&&` and `\|\|` merge deduplicated spans per spanset with zero remaining differences vs Tempo `v2.9.5`. All 15 structural operators (`>>`, `>`, `<<`, `<`, `~`, negated `!`, bilateral `&`) execute in `O(N)` per trace via Euler-tour order, `parent_index`, and sibling buckets, requiring `coalesce()` before joining multi-spanset groups. | Verified in CI via 450 randomized structural cross-checks (30 random multi-root/orphan trees x 15 operators) against an independent brute-force parent-walk reference oracle. Orphan and cyclic-parent spans receive `(0, 0, 0)` for `(nestedSetLeft, nestedSetRight, nestedSetParent)` and do not participate in positive rooted structural edges. |
-| Intrinsics, scopes, lexing, and precedence | All 20 Tempo `v2.9.5` intrinsics, 6 attribute scopes, unquoted contiguous attribute identifiers with `/`, `-`, `+`, `*`, `%`, `:`, and scope-prefixed digits (`resource.app.kubernetes.io/name`, `.a+1`, `span.1abc`), Prometheus duration units (`ns` to `y`), leading- and trailing-dot floats (`.5`, `.95`, `1.`), exponentiation binding tighter than unary `-` (`-2 ^ 2 = -4`, `2 ^ -1 = 0.5`), chained comparisons after `nil !=` (`nil != .a = true`), and forward/symmetric OTLP `arrayValue` and multi-event/link existential matching. | Unset `statusMessage`, `instrumentation:name`, and `instrumentation:version` resolve to `""`. Missing attributes and type mismatches evaluate to `false` under `!=`/`=~`/`!~`. `!` on `nil` yields `nil`, and `&&`/`\|\|` return `false` if either operand is `nil` or non-boolean. `{ .attr = nil }` and non-numeric scalar filter literals (`count() > "many"`) fail at parse time. |
-| TraceQL Metrics and query hints | Two-stage metrics pipeline in snapshot and time-bucketed range (`execute_range`, `--step`, `--empty-buckets <auto\|null\|zero>`) modes: all 9 first-stage functions (`rate`, `count_over_time`, `avg_over_time`, `min_over_time`, `max_over_time`, `sum_over_time`, multi-quantile `quantile_over_time`, `histogram_over_time`, `compare`), second-stage `topk(N)` and `bottomk(N)`, and trailing `with (...)` hints (`sample`, `trace_sample`, `span_sample`, `exemplars`, `most_recent`). | Duration metrics report values in seconds; `histogram_over_time` uses power-of-2 logarithmic bucketing (`2^ceil(log2(v))` for `v >= 2`, scaled by `1e-9` for durations); `quantile_over_time` interpolates exponentially between consecutive non-empty bucket bounds matching Tempo `v2.9.5`. Sampling hints apply only to metrics queries. |
-| Regex (`=~`, `!~`) | Full-string anchored matching (`^...$`) with single-line mode `(?s)` enabled by default (matching Tempo/PromQL; use `(?-s)` to keep `.` from crossing newlines). Bounded linear-time Thompson NFA matching Go RE2 regular semantics (rejecting PCRE backreferences and lookaround just as Go RE2 does). | Enforces `MAX_PATTERN_LEN=4096`, `MAX_GROUP_DEPTH=64`, `MAX_NFA_INSTRUCTIONS=8192`, `MAX_EMIT_STEPS=16384`. Verified `520/520` against Go stdlib `regexp`. |
-| Strict mode, compiled queries, and limits | `strict_tempo=true` (CLI `--strict-tempo`, Playground toggle) rejects optional extensions (`parent`, `parent.*`, `childCount`, scalar-to-scalar arithmetic/pipelines, `by(...)` > 7 attributes) with `E007`. `compile_query` + `execute_compiled` / `execute_range_compiled` cache the pipeline plan and compiled Thompson NFA regexes across stores. Configurable `@engine.EvalLimits` caps traces, spans per trace, metric series, and range buckets (see [RESOURCE_LIMITS.md](./RESOURCE_LIMITS.md)). | Parser enforces `MAX_PARSE_DEPTH = 128`. Unified `execute()` runs `parse -> lint -> compile -> eval`, rejecting `E001-E007`. Both CLIs reject unknown `--flags` with exit code 1. |
-| Trace importers and diagnostics | Auto-detects OpenTelemetry OTLP/JSON (`ExportTraceServiceRequest`, batch arrays, flat `spans`), Collector NDJSON, Jaeger JSON (`data[]` + `processes` + `CHILD_OF`/`FOLLOWS_FROM`), and Zipkin v2 span arrays (flat and nested `/api/v2/traces`) via `parse_traces_auto` / `parse_otlp_auto`. Preserves exact 64-bit integers and structured `AnyValue`, resolves cross-trace `span.links` (`resolve_trace_links`, CLI `links`), and provides `O(k log k)` critical-path analysis, ASCII/JSON waterfalls, two-trace latency diffing, and shareable Playground URLs. | Pass `strict=true` or `--strict` to enforce W3C/OTLP 32-hex `traceId` and 16-hex `spanId` validation (verified against `examples/otel_collector_strict.json`, `examples/jaeger_trace.json`, and `examples/zipkin_v2_spans.json`). |
+Read literally, this query matches 1 span(s); Tempo v2.9.5 returns 0:
+  [warning W009] line 1, col 1: Tempo v2.9.5 looks up only spans where `status = ok` holds, and the negation then drops them (suggestion: Write `status != ok`)
+  [warning W008] line 1, col 1: Tempo v2.9.5 looks up spans for `400 <= span.http.status_code` as `span.http.status_code <= 400`, so most matches are lost (suggestion: Write `span.http.status_code >= 400`)
+```
 
-### Scope and Execution Model
+## The same answers as Tempo v2.9.5
 
-MoonTraceQL executes the Grafana Tempo `v2.9.5` TraceQL language over portable in-memory OTLP JSON/NDJSON, Jaeger JSON, and Zipkin v2 trace stores with configurable `@engine.EvalLimits` (default `1,024` range buckets; see [RESOURCE_LIMITS.md](./RESOURCE_LIMITS.md)). Full clause-by-clause verification details are recorded in [CONFORMANCE.md](./CONFORMANCE.md).
+Compatibility covers the whole TraceQL language of that release: a query that Tempo
+accepts is accepted, one that it rejects is rejected, and the answer is the same.
+That includes behavior you would not guess from the documentation, because Tempo
+first fetches spans with conditions taken from the query and evaluates the query on
+what it fetched. MoonTraceQL models both steps.
 
-## Architecture
+We check this by running the official release binary next to MoonTraceQL:
 
-| Package | Responsibility |
+- [CI](.github/workflows/ci.yml) downloads Tempo v2.9.5, loads purpose-made and random
+  traces into it, and compares over 1,600 fixed queries, 43,245 structural joins and
+  4,500 generated queries. One difference fails the build.
+- `moon test` replays Tempo's recorded answers on all four targets, without a server.
+- You can run as many new queries on as many new traces as you like:
+  `node conformance/check.mjs --random 20000 --seed 7 --traces 7`
+
+[CONFORMANCE.md](./CONFORMANCE.md) goes through the language clause by clause.
+[conformance/README.md](./conformance/README.md) describes the method, what counts
+as the same answer, and the few queries that Tempo itself answers differently each time.
+
+| Area | Covered |
 | :--- | :--- |
-| `model` | OpenTelemetry `Span`/`Trace`/`TraceStore` model, iterative Euler-tour index (`dfs_order`, `nestedSetLeft`/`Right`/`Parent` with `(0,0,0)` orphan/cyclic semantics), and strict/lenient OTLP JSON, Collector NDJSON, Jaeger JSON, and Zipkin v2 importers |
-| `regex` | Bounded Go RE2-compatible Thompson NFA regex engine (`dot_matches_nl`, flags `(?imsU)`, boundaries, POSIX/Unicode classes, backreference rejection, instruction/depth/length limits) |
-| `lexer` | Source-spanned TraceQL lexer (compound and Prometheus durations, leading/trailing-dot floats, bilateral structural operators, scoped intrinsics, raw backtick strings) |
-| `ast` | TraceQL AST (`SpansetExpr`, `ScalarExpr`, `PipelineStage`, `MetricFunc`, `MetricsSecondStageOp`, `QueryHint`) and canonical formatter (`format_query`, `format_duration_exact`) |
-| `parser` | Depth-guarded recursive-descent and Pratt parser covering Tempo `v2.9.5` TraceQL grammar with `^~~~` caret error diagnostics |
-| `linter` | Static type checking, regex pre-validation, strict Tempo `v2.9.5` enforcement (`E001-E007`), and query lints (`W001-W006`, `H001`) |
-| `engine` | Grouped spanset pipeline executor, `PreparedQuery` plan/regex caching, `EvalLimits`, `O(N)` structural joins, OTLP `arrayValue` matching, Tempo `v2.9.5` logarithmic two-stage metrics (`compare`, `topk`/`bottomk`, `with(...)` hints), cross-trace `span.links` resolution, critical-path analyzer, ASCII waterfall, and trace diff |
-| `cmd/main` | Cross-target CLI (`demo`, `stats`, `query`, `links`, `diff`, `lint`, `fmt`, `waterfall`, `--strict`, `--strict-tempo`, `--json`, `--file` on JS) |
-| `cmd/cli` | Native/Wasm file CLI using stdlib `moonbitlang/core/async/fs` (zero C FFI) |
-| `web` | MoonBit `foreign_library` (`#export_name`) with cached `TraceStore`, single-pass AST reuse, strict Tempo options, cross-trace link resolution, and on-demand waterfall JSON powering `docs/` |
+| Selectors | All six attribute scopes and unscoped names, all intrinsics in both spellings, quoted names, arrays, `nil`, arithmetic, RE2 regular expressions |
+| Structure | `>>` `>` `<<` `<` `~`, their `!` and `&` forms, `&&` and `\|\|`, nested pipelines |
+| Pipeline | `by`, `coalesce`, `select`, `count` `avg` `min` `max` `sum` with scalar filters |
+| Metrics | `rate`, `count_over_time`, `min` `max` `avg` `sum` `quantile` `histogram_over_time`, `compare`, `topk`, `bottomk`, up to five `by` labels |
+| Hints | `most_recent`, `exemplars`, `sample`, `span_sample`, `trace_sample` |
 
-## Installation and Local Verification
+Not part of the project: Tempo's HTTP API, storage and ingestion. Queries run over all
+traces that you load, each taken as complete. The size of queries, patterns and results
+is bounded, see [RESOURCE_LIMITS.md](./RESOURCE_LIMITS.md).
 
-Requires the MoonBit toolchain (`moon` / `moonc v1.0.0-rc3+`).
+Without a step, metrics functions summarize the whole file in one value per series.
+Tempo has no such mode.
 
-Add as a library dependency via `mooncakes.io`:
+### Extended dialect
+
+`--dialect extended`, or `dialect=Extended` in the library, evaluates every span as the
+query is written. It drops the effects of Tempo's fetching, computes exact quantiles
+and `2 ^ 3 = 8`, and adds `parent`, `parent.*`, `childCount` and arithmetic between
+aggregates: `({ … } | count()) + ({ … } | count()) >= 2`.
+
+## Diagnostics
+
+`lint` reports errors, which are Tempo's rejections, and warnings. These warnings are
+about queries that Tempo accepts and then answers in an unexpected way:
+
+| Code | Query | What Tempo v2.9.5 does |
+| :--- | :--- | :--- |
+| W008 | `{ 400 <= span.code }` | Looks for `span.code <= 400`, then applies the filter |
+| W009 | `{ !(status = ok) }` | Looks for `status = ok`, so nothing is left |
+| W010 | `{ 2 ^ 3 = 9 }` | Swaps the operands of an integer power: this is true |
+| W011 | `{} \| by(kind) \| {} > {}` | May give another answer on every run |
+| W012 | `{} \| rate() by (parent.name)` | Finds no value; `parent.x` reads `.x` of the span itself |
+| H002 | `{ span.price > 1.5 }` | Skips values that were stored as integers |
+
+Others point out slow or redundant queries (`W001`-`W007`, `H001`). `lint` exits with 1
+on errors.
+
+## Command line
+
+`cmd/cli` reads files on native and Wasm, `cmd/main` runs on every target and reads files
+on JavaScript. Without `--file` both use built-in traces.
+
+```bash
+moon run cmd/main -- demo                    # a tour on built-in traces
+moon run cmd/main -- fmt '{resource.service.name="api"}>>{status=error}'
+moon run cmd/main -- lint '{ .service.name =~ ".*" }'
+moon run cmd/main -- waterfall tr-checkout-502
+
+CLI="moon run --target native cmd/cli --"
+$CLI stats --file examples/collector_export.ndjson
+$CLI query --file examples/collector_export.ndjson --step 2s '{} | rate() by (span:status)'
+$CLI diff  --file examples/collector_export.ndjson tr-agent-fast tr-agent-n-plus-one
+$CLI links --file examples/jaeger_trace.json --strict
+```
+
+`--json` prints JSON, `--strict` insists on 32- and 16-digit hexadecimal IDs. The format
+is detected: OTLP/JSON, NDJSON from the Collector's file exporter, Jaeger and Zipkin v2.
+
+Besides queries there are three analyses: `waterfall` shows a trace with its critical
+path, `diff` compares two traces service by service, and `links` follows span links
+between traces. The critical path is inferred from overlapping times; it cannot prove
+that one span waited for another.
+
+## Library
 
 ```bash
 moon add baijl9924/moontraceql
 ```
 
-Or clone and run the full local verification gate (mirrored across `ubuntu-latest` and `windows-latest` on every push in `ci.yml`, plus scheduled/manual macOS verification in `ci-macos.yml`):
+```moonbit
+let store = @moontraceql.parse_traces_auto(text)
+match @moontraceql.execute(store, "{ span:status = error } | count() > 1") {
+  TraceResults(traces) => for t in traces { println(t.trace_id) }
+  MetricResults(_) => ()
+}
+```
+
+`compile_query` checks a query once and `execute_compiled` runs it on many stores;
+`EvalLimits` bounds what an untrusted query may use.
+
+[README.mbt.md](./README.mbt.md) has more examples; `moon test` runs them.
+[examples/otel_sdk_workflow.md](./examples/otel_sdk_workflow.md) goes from an
+instrumented MoonBit program through the OpenTelemetry Collector to a query.
+
+## How it is built
+
+| Package | Role |
+| :--- | :--- |
+| `lexer`, `parser`, `ast` | Grammar, syntax errors with a caret, canonical formatting |
+| `semantics` | Types, operators and constant folding, shared by linter and engine; the two dialects |
+| `linter` | Diagnostics |
+| `engine` | `fetch` and `read` decide which spans and values Tempo would load, `structural` joins, `metrics` and `compare` aggregate; also critical path, diff and links |
+| `regex` | RE2 syntax on a Thompson NFA, linear in the input |
+| `model` | Spans, traces, tree positions, importers |
+| `cmd/command` | The command line without its input and output |
+| `web`, `docs` | JavaScript bundle and the Playground |
+| `conformance` | Comparison with Tempo |
+
+Structural joins, wide or deep, take time linear in the trace apart from sorting. On a
+2.3 GHz Xeon a `>>` query over 1,020 spans takes 0.9 ms on Wasm GC and 1.6 ms on
+Node.js; see [BENCHMARKS.md](./BENCHMARKS.md).
+
+## Development
 
 ```bash
-git clone https://github.com/baijl9924/moontraceql.git
-cd moontraceql
-
-# Format check, .mbti freshness check, static check, and full test suite across all 4 targets
-moon fmt --check
-moon info && git diff --exit-code -- '**/*.mbti'
-moon check --deny-warn --target wasm-gc
-moon check --deny-warn --target wasm
-moon check --deny-warn --target js
 moon check --deny-warn --target native
-moon test --deny-warn --target wasm-gc
-moon test --deny-warn --target wasm
-moon test --deny-warn --target js
-moon test --deny-warn --target native
-
-# Build client-side browser ESM engine and run 21-check Node conformance suite
-moon build --deny-warn --target js --release --strip web
+moon test --target wasm-gc                   # also: wasm, js, native
+moon build --target js --release --strip web
 cp _build/js/release/build/web/web.js _build/js/release/build/web/web.mjs
-node scripts/verify_conformance.mjs ./_build/js/release/build/web/web.mjs
-
-# Run strict Tempo mode, strict OTLP/Jaeger/Zipkin fixtures, cross-trace links, range metrics, and demo
-moon run --target native cmd/cli -- lint --strict-tempo '{ resource.app.kubernetes.io/name = "gw" }'
-moon run --target native cmd/cli -- stats --strict --file examples/otel_collector_strict.json --json
-moon run --target native cmd/cli -- links --strict --file examples/jaeger_trace.json
-moon run --target native cmd/cli -- query --strict --file examples/zipkin_v2_spans.json '{ span.peer.service = "redis-cache" && span:status = error }'
-moon run --target native cmd/cli -- query --strict-tempo --file examples/collector_export.ndjson --step 2s '{} | count_over_time() by (span:status)'
-moon run --target native cmd/cli -- query --file examples/collector_export.ndjson '{} | count_over_time() by (resource.service.name) | topk(3) with (exemplars = true)'
-moon run cmd/main -- demo
-moon package --list
-```
-
-To run the Playground locally:
-
-```bash
+node scripts/test_web_bundle.mjs _build/js/release/build/web/web.mjs
 cp _build/js/release/build/web/web.js docs/moontraceql_engine.js
-python3 -m http.server 8080 --directory docs
+python3 -m http.server 8080 --directory docs  # the Playground
 ```
 
-## Benchmarks
+The project is developed with AI assistance. What the assistant writes has to pass the
+comparison with a real Tempo and the tests on all targets.
 
-Release benchmarks (`moon bench --release -f bench_test.mbt`) run on Linux x86_64 (`Intel Xeon E5-2696 v4`, `moonc v1.0.0-rc3+59b6157b9`, Node `v22.23.5`). Full mean +/- sigma tables and optimization notes are in [BENCHMARKS.md](./BENCHMARKS.md):
+## License
 
-- Parse 5-trace OTLP NDJSON + iterative Euler-tour index: `634.01 us` Native / `1.36 ms` JS
-- Structural `>>` query on 1,020 spans (10 traces, depth 4): `517.74 us` Native / `1.28 ms` JS
-- Wide structural `>>` on 4,096-leaf star tree (`O(N)` Euler sweep): `1.21 ms` Native / `2.00 ms` JS
-- `quantile_over_time(duration, 0.95)` on 1,020 spans (Tempo power-of-2 bucket quantile): `2.65 ms` Native / `5.94 ms` JS
-- `CompiledQuery` reuse (pre-compiled regex + plan, 1,020 spans): `3.59 ms` Native / `6.57 ms` JS
-- Critical-path bottleneck analysis on 102-span trace: `60.94 us` Native / `119.50 us` JS
-- Thompson NFA `(a?){25}a{25}` on `a^25`: `60.89 us` Native / `76.39 us` JS
+Apache-2.0, see [LICENSE](./LICENSE). `regex/unicode_tables.mbt` is generated by
+[scripts/gen_unicode_tables.go](./scripts/gen_unicode_tables.go) from the Unicode
+Character Database ([Unicode License](https://www.unicode.org/license.txt)).
 
-## Documentation and Examples
+[Grafana Tempo](https://github.com/grafana/tempo) is licensed under AGPL-3.0-only.
+MoonTraceQL is an independent implementation, based on the public documentation and on
+the observable behavior of the released binary. It contains no Tempo source code and no
+Tempo tests, and it is not affiliated with Grafana Labs. See
+[THIRD_PARTY_NOTICES.md](./THIRD_PARTY_NOTICES.md).
 
-- Executable library doc-tests: [README.mbt.md](./README.mbt.md) (executed by `moon test`)
-- Grafana Tempo `v2.9.5` conformance ledger: [CONFORMANCE.md](./CONFORMANCE.md)
-- Resource limits and safety bounds: [RESOURCE_LIMITS.md](./RESOURCE_LIMITS.md)
-- Release benchmarks: [BENCHMARKS.md](./BENCHMARKS.md)
-- Release history: [CHANGELOG.md](./CHANGELOG.md)
-- Provenance and third-party notices: [THIRD_PARTY_NOTICES.md](./THIRD_PARTY_NOTICES.md)
-- Sample datasets and workflows: [examples/microservices_and_agent_otlp.json](./examples/microservices_and_agent_otlp.json), [examples/collector_export.ndjson](./examples/collector_export.ndjson), [examples/otel_collector_strict.json](./examples/otel_collector_strict.json), [examples/jaeger_trace.json](./examples/jaeger_trace.json), [examples/zipkin_v2_spans.json](./examples/zipkin_v2_spans.json), [examples/otel_sdk_workflow.md](./examples/otel_sdk_workflow.md), [examples/queries.traceql](./examples/queries.traceql)
-- Specification, property, and regression tests: [tempo_v295_conformance_test.mbt](./tempo_v295_conformance_test.mbt), [property_and_edge_test.mbt](./property_and_edge_test.mbt), [traceql_v2_spec_test.mbt](./traceql_v2_spec_test.mbt), [tempo_conformance_test.mbt](./tempo_conformance_test.mbt), [conformance_test.mbt](./conformance_test.mbt), [coverage_audit_test.mbt](./coverage_audit_test.mbt), [scripts/verify_conformance.mjs](./scripts/verify_conformance.mjs)
-
-## License and Provenance
-
-Licensed under the Apache License 2.0 ([LICENSE](./LICENSE)).
-
-All source files and test suites in the current repository tree and published packages are original MoonBit code written under Apache-2.0, with no source code or test files copied or translated from Grafana Tempo. See [THIRD_PARTY_NOTICES.md](./THIRD_PARTY_NOTICES.md) for the clean-room authorship statement and external specification notices (OTLP, Tempo TraceQL, Jaeger, Zipkin v2, Go RE2).
-
-Historical note: commits `db9ab32` and `941f6c3` previously contained a test file ported from Grafana Tempo `v2.9.5` (`AGPL-3.0-only`). That file was deleted in `7133233` and is not part of the current source tree or any published package; it remains under its original `AGPL-3.0-only` license in those historical revisions.
+Historical note: commits `db9ab32` and `941f6c3` contained a test file ported from
+Tempo v2.9.5. It was deleted in `7133233` and is in neither the current tree nor any
+published package. In those two commits it remains under AGPL-3.0-only.

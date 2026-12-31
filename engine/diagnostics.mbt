@@ -63,7 +63,7 @@ pub fn compute_critical_path(trace : @model.Trace) -> CriticalPathReport {
   let self_times : Map[Int32, Int64] = Map([])
   let visited_order : Array[Int32] = []
   let on_path : Map[Int32, Bool] = Map([])
-  let visiting : Map[Int32, Bool] = Map([])
+  let visited : Map[Int32, Bool] = Map([])
 
   fn add_self_time(idx : Int32, delta : Int64) -> Unit {
     if !on_path.contains(idx) {
@@ -78,11 +78,18 @@ pub fn compute_critical_path(trace : @model.Trace) -> CriticalPathReport {
     self_times[idx] = prev + add
   }
 
-  fn walk(idx : Int32, win_start : Int64, win_end : Int64) -> Unit {
-    if visiting.contains(idx) {
-      return
+  // Accounts for one span and returns the children on its path, latest first,
+  // each with the part of the window that it covers
+  fn visit(
+    idx : Int32,
+    win_start : Int64,
+    win_end : Int64,
+  ) -> Array[(Int32, Int64, Int64)] {
+    let picked : Array[(Int32, Int64, Int64)] = []
+    if visited.contains(idx) {
+      return picked
     }
-    visiting[idx] = true
+    visited[idx] = true
     let sp = trace.spans[idx]
     let eff_start = if sp.start_time_unix_nano > win_start {
       sp.start_time_unix_nano
@@ -94,18 +101,16 @@ pub fn compute_critical_path(trace : @model.Trace) -> CriticalPathReport {
     } else {
       win_end
     }
-    if eff_end <= eff_start {
-      add_self_time(idx, 0L)
-      visiting.remove(idx)
-      return
-    }
     add_self_time(idx, 0L)
+    if eff_end <= eff_start {
+      return picked
+    }
 
     // Sort candidate children once by end_time descending, then start_time ascending (O(k log k)).
     let sorted_children : Array[Int32] = []
     for i = 0; i < sp.children.length(); i = i + 1 {
       let cidx = sp.children[i]
-      if !visiting.contains(cidx) {
+      if !visited.contains(cidx) {
         let csp = trace.spans[cidx]
         if csp.end_time_unix_nano > eff_start &&
           csp.start_time_unix_nano < eff_end &&
@@ -138,7 +143,7 @@ pub fn compute_critical_path(trace : @model.Trace) -> CriticalPathReport {
             trace.spans[sorted_children[ptr]].end_time_unix_nano >= cursor {
         let cidx = sorted_children[ptr]
         ptr = ptr + 1
-        if visiting.contains(cidx) {
+        if visited.contains(cidx) {
           continue
         }
         let csp = trace.spans[cidx]
@@ -164,7 +169,7 @@ pub fn compute_critical_path(trace : @model.Trace) -> CriticalPathReport {
             break
           }
           ptr = ptr + 1
-          if visiting.contains(cidx) {
+          if visited.contains(cidx) {
             continue
           }
           if csp.start_time_unix_nano < cursor {
@@ -191,18 +196,26 @@ pub fn compute_critical_path(trace : @model.Trace) -> CriticalPathReport {
       } else {
         csp.start_time_unix_nano
       }
-      walk(best_child, clamped_start, clamped_end)
+      picked.push((best_child, clamped_start, clamped_end))
       if clamped_start >= cursor {
         break
       }
       cursor = clamped_start
     }
-    visiting.remove(idx)
+    picked
   }
 
   let root = trace.spans[trace.root_index]
   let selected_root_duration_ns = root.duration_ns()
-  walk(trace.root_index, root.start_time_unix_nano, root.end_time_unix_nano)
+  // An explicit stack, because traces can be deeper than the call stack
+  let pending = [
+    (trace.root_index, root.start_time_unix_nano, root.end_time_unix_nano),
+  ]
+  while pending.pop() is Some((idx, win_start, win_end)) {
+    let picked = visit(idx, win_start, win_end)
+    picked.rev_in_place()
+    pending.append(picked)
+  }
 
   let denom = if trace.trace_duration_ns > 0L {
     trace.trace_duration_ns.to_double()
@@ -341,7 +354,7 @@ pub fn render_waterfall(
   let buf = StringBuilder()
   let total_str = @model.format_duration_ns(trace.trace_duration_ns)
   buf.write_string(
-    "Trace \{trace.trace_id} | Root: \{trace.root_service_name}:\{trace.root_name} | Total: \{total_str} | Spans: \{trace.spans.length()}\n",
+    "Trace \{trace.trace_id} | Root: \{@model.root_label(trace.root_service_name, trace.root_name)} | Total: \{total_str} | Spans: \{trace.spans.length()}\n",
   )
 
   let label_col = 34

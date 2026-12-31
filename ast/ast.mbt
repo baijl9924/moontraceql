@@ -11,7 +11,7 @@ pub(all) enum AttrScope {
 }
 
 ///|
-/// Built-in TraceQL span/trace/event/link intrinsic fields (Grafana Tempo 2.9.x).
+/// Built-in TraceQL span/trace/event/link intrinsic fields (Grafana Tempo v2.9.5).
 #derive(Eq, Debug)
 pub(all) enum Intrinsic {
   Duration
@@ -44,8 +44,13 @@ pub(all) enum Intrinsic {
 pub(all) enum AttributeRef {
   IntrinsicRef(Intrinsic)
   ScopedAttr(AttrScope, String)
-  ParentIntrinsic(Intrinsic)
+  /// `parent.name` or `parent.span:name`, with the name as it was written, which
+  /// Tempo repeats in metrics labels
+  ParentIntrinsic(Intrinsic, String)
+  /// `parent.span.x`, or `parent..x` for `Unscoped`
   ParentScopedAttr(AttrScope, String)
+  /// `parent.x`. Tempo's metrics functions tell it apart from `parent..x`.
+  ParentAttr(String)
 }
 
 ///|
@@ -194,7 +199,7 @@ pub(all) enum PipelineStage {
 }
 
 ///|
-/// Complete parsed TraceQL v2 query AST (Grafana Tempo 2.9.x compatible).
+/// Complete parsed TraceQL query AST (Grafana Tempo v2.9.5 compatible).
 #derive(Eq, Debug)
 pub(all) struct Query {
   spanset : SpansetExpr

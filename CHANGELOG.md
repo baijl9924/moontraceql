@@ -1,30 +1,57 @@
 # Changelog
 
-All notable changes to MoonTraceQL (`baijl9924/moontraceql`) are documented here.
+## 0.4.0
+
+The default dialect answers as Grafana Tempo v2.9.5 does, for the whole language, defects
+included. [CONFORMANCE.md](./CONFORMANCE.md) goes through it clause by clause.
+
+### Added
+
+- `conformance/`: runs the official Tempo v2.9.5 binary next to MoonTraceQL and compares
+  fixed, exhaustive and generated queries, on fixed and on random traces. CI runs it on
+  every push, and `moon test` replays recorded answers on all targets.
+- The two steps of Tempo's evaluation: which spans and values it fetches for a query, and
+  what the query makes of them. This decides, for example, that `{ !(status = ok) }`
+  finds nothing.
+- `explain`, and an explanation after `query`: why Tempo returns fewer spans than the
+  query seems to ask for. New warnings `W008`-`W012` and hint `H002`.
+- The extended dialect, `--dialect extended`, for the literal reading of a query and for
+  our extensions.
+- `query --expect <some|none|n>` to use a query as a check in CI.
+- The whole RE2 syntax, with Unicode classes.
+- Queries of more than 1,000 operators or 256 nested brackets are refused with an error.
+
+### Changed
+
+- `dialect` replaces `strict_tempo` in the library, and `--dialect` replaces
+  `--strict-tempo`. What `strict_tempo=true` did is part of the default; for `parent`,
+  `parent.*`, `childCount` and arithmetic between aggregates choose `dialect=Extended`.
+- `EvalLimits` no longer limits traces and spans by default, and hitting a limit raises
+  `LimitExceeded`.
+- Labels and spanset attributes are arrays of `{ "key", "value" }` in JSON, and pairs of
+  a name and a typed value in the library, because their order matters.
+- A histogram is one series per bucket, as in Tempo; `buckets` is gone.
+- `nestedSet*` positions number siblings in the order they were received, and a trace with
+  several roots is named after the last one.
+- Metrics by at most five labels. Hexadecimal integers and the aliases `traceID`,
+  `spanID`, `link:traceId` and `span:nestedSetLeft` are gone; Tempo has none of them.
+
+### Fixed
+
+- Traces thousands of spans deep no longer overflow the stack in the critical path.
 
 ## 0.3.1
 
-- Aligned non-adjacent power-of-2 bucket interpolation in `quantile_over_time` with Grafana Tempo `v2.9.5` (`lower * (upper / lower)^frac` using the previous non-empty bucket bound), achieving `260/260 (100.00%)` metrics parity (`< 1e-9`) under `strict_tempo=true`.
-- Added Go RE2 escape validation in `regex/regex.mbt` rejecting PCRE backreferences (`\1`..`\9`) and invalid letter escapes, achieving `520/520 (100.00%)` Go `regexp` (RE2) differential parity.
-- Added configurable `@engine.EvalLimits` (`max_traces`, `max_spans_per_trace`, `max_metric_series`, `max_range_buckets`) across all evaluation entry points and documented bounds in [RESOURCE_LIMITS.md](./RESOURCE_LIMITS.md).
-- Added in-repo randomized structural property tests (30 random multi-root/orphan trees x all 15 structural operators against an independent brute-force parent-walk oracle) and 40 formatter round-trip invariants in `property_and_edge_test.mbt`.
-- Expanded push/PR GitHub Actions CI (`ci.yml`) to `ubuntu-latest` and `windows-latest` across all 4 targets with an explicit `moon info` `.mbti` interface freshness gate, and mirrored the `.mbti` gate in the optional macOS workflow (`ci-macos.yml`).
-- Clarified conformance accounting, Go RE2 regex parity, Jaeger/Zipkin spec notices, and quarantined upstream Tempo `v2.9.5` defects across [CONFORMANCE.md](./CONFORMANCE.md), [THIRD_PARTY_NOTICES.md](./THIRD_PARTY_NOTICES.md), and [README.md](./README.md).
+Quantiles across gaps between buckets, RE2's rejection of backreferences, `EvalLimits`,
+property tests, and CI on Windows and macOS.
 
 ## 0.3.0
 
-- Closed all 11 remaining Grafana Tempo `v2.9.5` syntax, validation, runtime, and metrics discrepancies (unquoted attribute paths with `/`, `+`, `-`, `*`, `%`, `:`, and scope-prefixed digits; unary `-` vs `^` precedence; chained `nil !=`; parse-time rejection of non-numeric scalar filters; default `(?s)` regex mode; empty string intrinsics `""`; existential multi-event/link matching and empty intrinsic array `nil` semantics; strict `nil`/non-boolean `!`, `&&`, `||`; orphan span `(0, 0, 0)` nested-set coordinates; duration metrics in seconds; power-of-2 logarithmic histogram and quantile bucketing).
-- Added Jaeger JSON (`data[]` + `processes` + `CHILD_OF`/`FOLLOWS_FROM`) and Zipkin v2 span array importers (`parse_traces_auto`, `parse_jaeger_json`, `parse_zipkin_v2_json`), cross-trace `span.links` lookup (`resolve_trace_links`, CLI `links`), and shareable Playground URL hash state.
-- Added `strict_tempo` validation mode (`E007`) across the library API, both CLIs (`--strict-tempo`), and the browser Playground.
-- Added `CompiledQuery` (`compile_query`, `execute_compiled`, `execute_range_compiled`) and `@engine.PreparedQuery` (`@engine.compile`, `@engine.eval_prepared`, `@engine.eval_range_prepared`) to reuse parsed ASTs, pipeline plans, and pre-compiled Thompson NFA regexes across trace stores.
-- Added parser recursion depth limit (`MAX_PARSE_DEPTH = 128`) and strict unknown-flag rejection in both `cmd/cli` and `cmd/main`.
+Attribute names with `/ + - * % :`, precedence of the minus sign, `nil` comparisons,
+empty intrinsics, conditions on several events, orphans, metrics in seconds with buckets
+by powers of two, `strict_tempo`, and compiled queries.
 
 ## 0.2.0
 
-- Published `baijl9924/moontraceql@0.2.0` to `mooncakes.io`.
-- Added grouped spanset pipelines (`&&`, `||`, `by(...)`, `coalesce()`), bilateral structural operators (`&>>`, `&>`, `&<<`, `&<`, `&~`), `O(N)` Euler-sweep structural joins, OTLP `arrayValue` element matching, two-stage metrics (`topk`, `bottomk`, `compare`), `with(...)` query hints, and time-bucketed range metrics.
-- Fixed float formatting preservation, dynamic type mismatch comparisons, strict booleans, leading-dot floats, and plain-search sample hint handling.
-
-## 0.1.0
-
-- Initial pure-MoonBit TraceQL lexer, parser, canonical formatter, static linter, Thompson NFA regex engine, OTLP/JSON decoder, critical-path analyzer, trace latency diff tool, CLI, and browser playground.
+Jaeger and Zipkin importers, span links between traces, range metrics, `compare`, `topk`
+and `bottomk`, structural joins in linear time, and the Playground.

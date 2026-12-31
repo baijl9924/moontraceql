@@ -19,7 +19,7 @@ pub fn SourceSpan::new(
 }
 
 ///|
-/// TraceQL v2 lexical token kinds.
+/// TraceQL lexical token kinds.
 #derive(Eq, Debug)
 pub(all) enum TokenKind {
   // Delimiters
@@ -32,6 +32,7 @@ pub(all) enum TokenKind {
   Pipe // |
   // Literals
   Ident(String)
+  AttrName(String) // attribute name after a scope dot, already unquoted
   StringLit(String)
   IntLit(Int64)
   FloatLit(Double)

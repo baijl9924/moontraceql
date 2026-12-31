@@ -53,31 +53,8 @@ fn is_ident_start(c : Char) -> Bool {
 }
 
 ///|
-fn is_ident_continue(c : Char) -> Bool {
-  is_ident_start(c) || (c >= '0' && c <= '9') || c == ':'
-}
-
-///|
 fn is_digit(c : Char) -> Bool {
   c >= '0' && c <= '9'
-}
-
-///|
-fn is_hex_digit(c : Char) -> Bool {
-  (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')
-}
-
-///|
-fn is_duration_unit_start(c : Char) -> Bool {
-  c == 'n' ||
-  c == 'u' ||
-  c == 'µ' ||
-  c == 'm' ||
-  c == 's' ||
-  c == 'h' ||
-  c == 'd' ||
-  c == 'w' ||
-  c == 'y'
 }
 
 ///|
@@ -129,294 +106,13 @@ fn Lexer::skip_ws_and_comments(self : Lexer) -> Unit raise LexError {
 }
 
 ///|
-fn Lexer::read_quoted_string(self : Lexer) -> Token raise LexError {
-  let start = self.pos
-  let line = self.line
-  let col = self.col
-  ignore(self.advance()) // opening '"'
-  let buf = StringBuilder()
-  while true {
-    match self.advance() {
-      None =>
-        raise UnterminatedString(SourceSpan::new(start, self.pos, line, col))
-      Some('"') =>
-        return {
-          kind: StringLit(buf.to_string()),
-          span: SourceSpan::new(start, self.pos, line, col),
-        }
-      Some('\\') => {
-        let esc_start = self.pos - 1
-        let esc_line = self.line
-        let esc_col = self.col - 1
-        match self.advance() {
-          None =>
-            raise UnterminatedString(
-              SourceSpan::new(start, self.pos, line, col),
-            )
-          Some('"') => buf.write_char('"')
-          Some('\\') => buf.write_char('\\')
-          Some('n') => buf.write_char('\n')
-          Some('r') => buf.write_char('\r')
-          Some('t') => buf.write_char('\t')
-          Some('0') => buf.write_char('\u0000')
-          Some(other) =>
-            raise InvalidEscape(
-              other,
-              SourceSpan::new(esc_start, self.pos, esc_line, esc_col),
-            )
-        }
-      }
-      Some(c) => buf.write_char(c)
-    }
-  }
-  raise UnterminatedString(SourceSpan::new(start, self.pos, line, col))
+fn is_ident_continue(c : Char) -> Bool {
+  is_ident_start(c) || is_digit(c)
 }
 
 ///|
-fn Lexer::read_raw_string(self : Lexer) -> Token raise LexError {
-  let start = self.pos
-  let line = self.line
-  let col = self.col
-  ignore(self.advance()) // opening '`'
-  let buf = StringBuilder()
-  while true {
-    match self.advance() {
-      None =>
-        raise UnterminatedString(SourceSpan::new(start, self.pos, line, col))
-      Some('`') =>
-        return {
-          kind: StringLit(buf.to_string()),
-          span: SourceSpan::new(start, self.pos, line, col),
-        }
-      Some(c) => buf.write_char(c)
-    }
-  }
-  raise UnterminatedString(SourceSpan::new(start, self.pos, line, col))
-}
-
-///|
-fn Lexer::read_unit(self : Lexer) -> (String, Double)? {
-  match self.peek() {
-    Some('n') if self.peek_at(1) == Some('s') => {
-      ignore(self.advance())
-      ignore(self.advance())
-      Some(("ns", 1.0))
-    }
-    Some('u') if self.peek_at(1) == Some('s') => {
-      ignore(self.advance())
-      ignore(self.advance())
-      Some(("us", 1_000.0))
-    }
-    Some('µ') if self.peek_at(1) == Some('s') => {
-      ignore(self.advance())
-      ignore(self.advance())
-      Some(("µs", 1_000.0))
-    }
-    Some('m') if self.peek_at(1) == Some('s') => {
-      ignore(self.advance())
-      ignore(self.advance())
-      Some(("ms", 1_000_000.0))
-    }
-    Some('s') => {
-      ignore(self.advance())
-      Some(("s", 1_000_000_000.0))
-    }
-    Some('m') => {
-      ignore(self.advance())
-      Some(("m", 60_000_000_000.0))
-    }
-    Some('h') => {
-      ignore(self.advance())
-      Some(("h", 3_600_000_000_000.0))
-    }
-    Some('d') => {
-      ignore(self.advance())
-      Some(("d", 86_400_000_000_000.0))
-    }
-    Some('w') => {
-      ignore(self.advance())
-      Some(("w", 604_800_000_000_000.0))
-    }
-    Some('y') => {
-      ignore(self.advance())
-      Some(("y", 31_536_000_000_000_000.0))
-    }
-    _ => None
-  }
-}
-
-///|
-fn Lexer::read_number_segment(self : Lexer) -> (String, Bool) {
-  let buf = StringBuilder()
-  let mut is_float = false
-  let mut int_digits = 0
-  while true {
-    match self.peek() {
-      Some(c) if is_digit(c) => {
-        int_digits = int_digits + 1
-        buf.write_char(c)
-        ignore(self.advance())
-      }
-      _ => break
-    }
-  }
-  if self.peek() == Some('.') {
-    is_float = true
-    if int_digits == 0 {
-      buf.write_char('0')
-    }
-    buf.write_char('.')
-    ignore(self.advance())
-    let mut frac_digits = 0
-    while true {
-      match self.peek() {
-        Some(d) if is_digit(d) => {
-          frac_digits = frac_digits + 1
-          buf.write_char(d)
-          ignore(self.advance())
-        }
-        _ => break
-      }
-    }
-    if frac_digits == 0 {
-      buf.write_char('0')
-    }
-  }
-  (buf.to_string(), is_float)
-}
-
-///|
-fn Lexer::read_number_or_duration(self : Lexer) -> Token raise LexError {
-  let start = self.pos
-  let line = self.line
-  let col = self.col
-
-  // Hex integer literal: 0x... / 0X...
-  if self.peek() == Some('0') &&
-    (self.peek_at(1) == Some('x') || self.peek_at(1) == Some('X')) {
-    ignore(self.advance())
-    ignore(self.advance())
-    let hex_buf = StringBuilder()
-    while true {
-      match self.peek() {
-        Some(c) if is_hex_digit(c) => {
-          hex_buf.write_char(c)
-          ignore(self.advance())
-        }
-        _ => break
-      }
-    }
-    let hex_str = hex_buf.to_string()
-    if hex_str.is_empty() {
-      raise InvalidNumber("0x", SourceSpan::new(start, self.pos, line, col))
-    }
-    let val = @string.parse_int64(hex_str, radix=16) catch {
-      _ =>
-        raise InvalidNumber(
-          "0x\{hex_str}",
-          SourceSpan::new(start, self.pos, line, col),
-        )
-    }
-    return {
-      kind: IntLit(val),
-      span: SourceSpan::new(start, self.pos, line, col),
-    }
-  }
-
-  let (first_num, first_is_float) = self.read_number_segment()
-
-  // Check if followed by a duration unit (e.g., 250ms, 1.5s, 1m30s)
-  match self.peek() {
-    Some(c) if is_duration_unit_start(c) => {
-      let mut total_ns = 0.0
-      let mut cur_num = first_num
-      let raw_buf = StringBuilder()
-      raw_buf.write_string(first_num)
-      while true {
-        match self.read_unit() {
-          Some((unit_str, mult)) => {
-            raw_buf.write_string(unit_str)
-            let v = @string.parse_double(cur_num) catch {
-              _ =>
-                raise InvalidDuration(
-                  raw_buf.to_string(),
-                  SourceSpan::new(start, self.pos, line, col),
-                )
-            }
-            total_ns = total_ns + v * mult
-          }
-          None =>
-            raise InvalidDuration(
-              raw_buf.to_string(),
-              SourceSpan::new(start, self.pos, line, col),
-            )
-        }
-        // Check for compound duration suffix like `1m30s`
-        match self.peek() {
-          Some(d) if is_digit(d) => {
-            let (next_num, _) = self.read_number_segment()
-            raw_buf.write_string(next_num)
-            cur_num = next_num
-          }
-          _ => break
-        }
-      }
-      return {
-        kind: DurationLit(total_ns.round().to_int64()),
-        span: SourceSpan::new(start, self.pos, line, col),
-      }
-    }
-    _ => ()
-  }
-
-  // Scientific notation exponent for float (e.g., 1e5, 2.5e-3)
-  let mut is_float = first_is_float
-  let num_buf = StringBuilder()
-  num_buf.write_string(first_num)
-  if self.peek() == Some('e') || self.peek() == Some('E') {
-    is_float = true
-    num_buf.write_char(self.advance().unwrap())
-    if self.peek() == Some('+') || self.peek() == Some('-') {
-      num_buf.write_char(self.advance().unwrap())
-    }
-    let mut exp_digits = 0
-    while true {
-      match self.peek() {
-        Some(c) if is_digit(c) => {
-          exp_digits = exp_digits + 1
-          num_buf.write_char(c)
-          ignore(self.advance())
-        }
-        _ => break
-      }
-    }
-    if exp_digits == 0 {
-      raise InvalidNumber(
-        num_buf.to_string(),
-        SourceSpan::new(start, self.pos, line, col),
-      )
-    }
-  }
-  let raw = num_buf.to_string()
-  let span = SourceSpan::new(start, self.pos, line, col)
-  if is_float {
-    let f = @string.parse_double(raw) catch {
-      _ => raise InvalidNumber(raw, span)
-    }
-    { kind: FloatLit(f), span, }
-  } else {
-    let i = @string.parse_int64(raw) catch {
-      _ => raise InvalidNumber(raw, span)
-    }
-    { kind: IntLit(i), span, }
-  }
-}
-
-///|
-fn Lexer::read_ident(self : Lexer) -> Token {
-  let start = self.pos
-  let line = self.line
-  let col = self.col
+/// Reads `[A-Za-z_][A-Za-z0-9_]*` without consuming anything else.
+fn Lexer::read_word(self : Lexer) -> String {
   let buf = StringBuilder()
   while true {
     match self.peek() {
@@ -427,7 +123,35 @@ fn Lexer::read_ident(self : Lexer) -> Token {
       _ => break
     }
   }
-  let word = buf.to_string()
+  buf.to_string()
+}
+
+///|
+/// Scopes whose members are written with a colon, as in `span:duration`.
+fn is_colon_scope(word : String) -> Bool {
+  match word {
+    "span" | "trace" | "event" | "link" | "instrumentation" => true
+    _ => false
+  }
+}
+
+///|
+/// Reads a keyword or identifier. Colon-scoped intrinsics are returned as one
+/// identifier (`span:duration`), and whitespace after the colon is allowed.
+fn Lexer::read_ident(self : Lexer) -> Token raise LexError {
+  let start = self.pos
+  let line = self.line
+  let col = self.col
+  let mut word = self.read_word()
+  if is_colon_scope(word) && self.peek() == Some(':') {
+    ignore(self.advance())
+    self.skip_ws_and_comments()
+    match self.peek() {
+      Some(c) if is_ident_start(c) => word = "\{word}:\{self.read_word()}"
+      _ =>
+        raise UnexpectedChar(':', SourceSpan::new(start, self.pos, line, col))
+    }
+  }
   let span = SourceSpan::new(start, self.pos, line, col)
   let kind = match word {
     "true" => BoolLit(true)
@@ -439,7 +163,160 @@ fn Lexer::read_ident(self : Lexer) -> Token {
 }
 
 ///|
-/// Tokenizes a TraceQL v2 query string into a token stream terminated by `Eof`.
+/// Characters that end an attribute name. Everything else, including `-`, `+`,
+/// `/`, `:` and non-ASCII letters, belongs to the name.
+pub fn is_attr_terminator(c : Char) -> Bool {
+  match c {
+    '{'
+    | '}'
+    | '('
+    | ')'
+    | '='
+    | '~'
+    | '!'
+    | '<'
+    | '>'
+    | '&'
+    | '|'
+    | '^'
+    | ','
+    | ' '
+    | '\t'
+    | '\r'
+    | '\n' => true
+    _ => false
+  }
+}
+
+///|
+/// Reads the attribute name that follows a scope dot. Names may contain quoted
+/// sections (`span."foo bar".baz`) in which only `\"` and `\\` are escapes.
+fn Lexer::read_attr_name(self : Lexer) -> Token raise LexError {
+  let start = self.pos
+  let line = self.line
+  let col = self.col
+  let buf = StringBuilder()
+  let mut quoted = false
+  while true {
+    match self.peek() {
+      None => break
+      Some('"') => {
+        quoted = true
+        ignore(self.advance())
+        self.read_attr_quoted_section(buf)
+      }
+      Some(c) if is_attr_terminator(c) => break
+      Some(c) => {
+        buf.write_char(c)
+        ignore(self.advance())
+      }
+    }
+  }
+  let name = buf.to_string()
+  if name.is_empty() && !quoted {
+    let c = self.peek().unwrap_or('.')
+    raise UnexpectedChar(c, SourceSpan::new(start, self.pos + 1, line, col))
+  }
+  { kind: AttrName(name), span: SourceSpan::new(start, self.pos, line, col), }
+}
+
+///|
+fn Lexer::read_attr_quoted_section(
+  self : Lexer,
+  buf : StringBuilder,
+) -> Unit raise LexError {
+  let start = self.pos - 1
+  let line = self.line
+  let col = self.col - 1
+  while true {
+    match self.advance() {
+      None =>
+        raise UnterminatedString(SourceSpan::new(start, self.pos, line, col))
+      Some('"') => return
+      Some('\\') =>
+        match self.advance() {
+          Some('"') => buf.write_char('"')
+          Some('\\') => buf.write_char('\\')
+          Some(c) =>
+            raise InvalidEscape(c, SourceSpan::new(start, self.pos, line, col))
+          None =>
+            raise UnterminatedString(
+              SourceSpan::new(start, self.pos, line, col),
+            )
+        }
+      Some(c) => buf.write_char(c)
+    }
+  }
+}
+
+///|
+/// True when the input after the current position is `<word>.` or `<word>` for a
+/// word that keeps its own meaning after `parent.` (a scope or an intrinsic).
+fn Lexer::parent_member_is_keyword(self : Lexer) -> Bool {
+  let buf = StringBuilder()
+  let mut offset = 0
+  while true {
+    match self.peek_at(offset) {
+      Some(c) if is_ident_continue(c) => {
+        buf.write_char(c)
+        offset = offset + 1
+      }
+      _ => break
+    }
+  }
+  let next = self.peek_at(offset)
+  match buf.to_string() {
+    "span" | "resource" | "event" | "link" | "instrumentation" =>
+      next is Some('.' | ':')
+    "duration"
+    | "name"
+    | "status"
+    | "statusMessage"
+    | "kind"
+    | "rootName"
+    | "rootServiceName"
+    | "traceDuration"
+    | "nestedSetLeft"
+    | "nestedSetRight"
+    | "nestedSetParent"
+    | "childCount" =>
+      match next {
+        None => true
+        Some(c) => is_attr_terminator(c)
+      }
+    _ => false
+  }
+}
+
+///|
+/// True when the token before position `at` is `word`, with nothing in between.
+fn is_word_before(tokens : Array[Token], word : String, at : Int32) -> Bool {
+  let offset = if tokens.length() > 0 && tokens[tokens.length() - 1].kind == Dot {
+    2
+  } else {
+    1
+  }
+  let idx = tokens.length() - offset
+  idx >= 0 && tokens[idx].kind == Ident(word) && tokens[idx].span.end == at
+}
+
+///|
+/// `span.5xx` is an attribute, while a free-standing `.5` is a number.
+fn after_scope_word(tokens : Array[Token], at : Int32) -> Bool {
+  if tokens.length() == 0 {
+    return false
+  }
+  let last = tokens[tokens.length() - 1]
+  last.span.end == at &&
+  (match last.kind {
+    Ident("span" | "resource" | "event" | "link" | "instrumentation" | "parent") =>
+      true
+    _ => false
+  })
+}
+
+///|
+/// Tokenizes a TraceQL query string into a token stream terminated by `Eof`.
 pub fn tokenize(input : String) -> Array[Token] raise LexError {
   let lex = Lexer::new(input)
   let tokens : Array[Token] = []
@@ -493,13 +370,22 @@ pub fn tokenize(input : String) -> Array[Token] raise LexError {
       }
       Some('.') =>
         match lex.peek_at(1) {
-          Some(d) if is_digit(d) => tokens.push(lex.read_number_or_duration())
+          Some(d) if is_digit(d) && !after_scope_word(tokens, start) =>
+            tokens.push(lex.read_number_or_duration())
           _ => {
             ignore(lex.advance())
             tokens.push({
               kind: Dot,
               span: SourceSpan::new(start, lex.pos, line, col),
             })
+            // `parent.<scope>.` and `parent.<intrinsic>` continue as keywords;
+            // `parent..name` reads its own dot on the next turn.
+            let after_parent = is_word_before(tokens, "parent", start)
+            let keep_going = after_parent &&
+              (lex.peek() == Some('.') || lex.parent_member_is_keyword())
+            if !keep_going {
+              tokens.push(lex.read_attr_name())
+            }
           }
         }
       Some('+') => {

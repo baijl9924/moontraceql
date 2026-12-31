@@ -47,9 +47,8 @@ test "end-to-end TraceQL metrics p95 latency and histogram rendering" {
     store, "{ resource.service.name = \"payment-svc\" } | histogram_over_time(duration)",
   )
   let rendered = @moontraceql.render_eval_output(hist)
-  assert_true(rendered.contains("2 samples"))
-  assert_true(rendered.contains("le<=0.067108864: 1"))
-  assert_true(rendered.contains("le<=0.536870912: 1"))
+  assert_true(rendered.contains("{__bucket=0.067108864} => 1"))
+  assert_true(rendered.contains("{__bucket=0.536870912} => 1"))
 }
 
 ///|

@@ -27,7 +27,8 @@ pub fn format_intrinsic(intr : Intrinsic) -> String {
 }
 
 ///|
-fn format_scope_prefix(scope : AttrScope) -> String {
+/// Prefix of an attribute in this scope: `span.`, `resource.` or a bare dot.
+pub fn format_scope_prefix(scope : AttrScope) -> String {
   match scope {
     Unscoped => "."
     Span => "span."
@@ -39,46 +40,18 @@ fn format_scope_prefix(scope : AttrScope) -> String {
 }
 
 ///|
-fn is_bare_attr_char(c : Char) -> Bool {
-  (c >= 'a' && c <= 'z') ||
-  (c >= 'A' && c <= 'Z') ||
-  (c >= '0' && c <= '9') ||
-  c == '_' ||
-  c == ':' ||
-  c == '/' ||
-  c == '-' ||
-  c == '+' ||
-  c == '*' ||
-  c == '%'
-}
-
-///|
-fn is_bare_attr_key(key : String, allow_leading_digit : Bool) -> Bool {
+/// True when `key` reads back unchanged without quotes after `<scope>.`.
+fn is_bare_attr_key(key : String, scope : AttrScope) -> Bool {
   let chars = key.to_array()
   if chars.length() == 0 {
     return false
   }
-  let c0 = chars[0]
-  if !allow_leading_digit && c0 >= '0' && c0 <= '9' {
-    return false
-  }
-  if c0 == '.' || chars[chars.length() - 1] == '.' {
+  // `.5xx` would lex as a number, `parent..x` as a nested scope
+  if scope == Unscoped && (chars[0] is ('0'..<='9') || chars[0] == '.') {
     return false
   }
   for i = 0; i < chars.length(); i = i + 1 {
-    let c = chars[i]
-    if c == '.' {
-      if i + 1 < chars.length() && chars[i + 1] == '.' {
-        return false
-      }
-      continue
-    }
-    if c == '/' &&
-      i + 1 < chars.length() &&
-      (chars[i + 1] == '/' || chars[i + 1] == '*') {
-      return false
-    }
-    if !is_bare_attr_char(c) {
+    if @lexer.is_attr_terminator(chars[i]) || chars[i] is ('"' | '\\') {
       return false
     }
   }
@@ -86,24 +59,48 @@ fn is_bare_attr_key(key : String, allow_leading_digit : Bool) -> Bool {
 }
 
 ///|
-fn format_attr_key(key : String, allow_leading_digit : Bool) -> String {
-  if is_bare_attr_key(key, allow_leading_digit) {
+/// Attribute keys quote only `"` and `\`; every other character is literal.
+fn format_attr_key(key : String, scope : AttrScope) -> String {
+  if is_bare_attr_key(key, scope) {
     return key
   }
-  let parts = key.split(".").collect()
   let buf = StringBuilder()
-  for i = 0; i < parts.length(); i = i + 1 {
-    if i > 0 {
-      buf.write_char('.')
+  buf.write_char('"')
+  for c in key {
+    if c is ('"' | '\\') {
+      buf.write_char('\\')
     }
-    let seg = parts[i].to_owned()
-    if is_bare_attr_key(seg, allow_leading_digit || i > 0) {
-      buf.write_string(seg)
-    } else {
-      buf.write_string(escape_string_lit(seg))
-    }
+    buf.write_char(c)
   }
+  buf.write_char('"')
   buf.to_string()
+}
+
+///|
+/// Whether `parent.` before this unquoted key would name an intrinsic or a scope.
+fn means_something_after_parent(key : String) -> Bool {
+  let head = key.split(".").head().unwrap_or("").to_owned()
+  match head {
+    "span"
+    | "resource"
+    | "event"
+    | "link"
+    | "instrumentation"
+    | "duration"
+    | "name"
+    | "status"
+    | "statusMessage"
+    | "kind"
+    | "rootName"
+    | "rootServiceName"
+    | "traceDuration"
+    | "nestedSetLeft"
+    | "nestedSetRight"
+    | "nestedSetParent"
+    | "childCount"
+    | "parent" => true
+    _ => head.contains(":") && !key.contains("\"") && !key.contains("\\")
+  }
 }
 
 ///|
@@ -112,12 +109,19 @@ pub fn format_attr_ref(attr : AttributeRef) -> String {
   match attr {
     IntrinsicRef(i) => format_intrinsic(i)
     ScopedAttr(scope, key) =>
-      "\{format_scope_prefix(scope)}\{format_attr_key(key, scope != Unscoped)}"
-    ParentIntrinsic(i) => "parent.\{format_intrinsic(i)}"
+      "\{format_scope_prefix(scope)}\{format_attr_key(key, scope)}"
+    ParentIntrinsic(_, name) => "parent.\{name}"
     ParentScopedAttr(scope, key) =>
       match scope {
-        Unscoped => "parent..\{format_attr_key(key, false)}"
-        _ => "parent.\{format_scope_prefix(scope)}\{format_attr_key(key, true)}"
+        Unscoped => "parent..\{format_attr_key(key, scope)}"
+        _ =>
+          "parent.\{format_scope_prefix(scope)}\{format_attr_key(key, scope)}"
+      }
+    ParentAttr(key) =>
+      if means_something_after_parent(key) {
+        "parent.\"\{key}\""
+      } else {
+        "parent.\{format_attr_key(key, Unscoped)}"
       }
   }
 }
@@ -239,7 +243,7 @@ fn field_op_prec(op : BinaryOp) -> Int32 {
     And | Or => 1
     Eq | NotEq | RegexEq | NotRegexEq | Lt | LtEq | Gt | GtEq => 2
     Add | Sub => 3
-    Mul | Div | Mod => 4
+    Mul | Div | Mod => 5
     Pow => 6
   }
 }
@@ -250,30 +254,17 @@ fn format_field_prec(expr : FieldExpr, parent_prec : Int32) -> String {
     Empty => ""
     Literal(v) => format_literal(v)
     Attr(a) => format_attr_ref(a)
-    Unary(Not, inner) => {
-      let body = format_field_prec(inner, 5)
-      let combined = "!\{body}"
-      if 5 < parent_prec {
-        "(\{combined})"
-      } else {
-        combined
+    Unary(op, inner) => {
+      let sign = match op {
+        Not => "!"
+        Neg => "-"
       }
-    }
-    Unary(Neg, inner) => {
-      let combined = match inner {
-        Unary(Neg, _) => "-(\{format_field_prec(inner, 0)})"
-        Literal(Int(i)) if i < 0L => "-(\{i})"
-        Literal(Float(f)) if f < 0.0 => "-(\{f})"
-        Literal(Duration(ns)) if ns < 0L => "-(\{format_duration_exact(ns)})"
-        _ => {
-          let body = format_field_prec(inner, 5)
-          "-\{body}"
-        }
-      }
-      if 5 < parent_prec {
-        "(\{combined})"
+      // Binds tighter than `+` and looser than `*`
+      let body = "\{sign}\{format_field_prec(inner, 5)}"
+      if parent_prec > 4 {
+        "(\{body})"
       } else {
-        combined
+        body
       }
     }
     Binary(op, lhs, rhs) => {
@@ -283,7 +274,7 @@ fn format_field_prec(expr : FieldExpr, parent_prec : Int32) -> String {
         _ => prec
       }
       let right_prec = match op {
-        Pow => 5
+        Pow => prec
         _ => prec + 1
       }
       let left_s = format_field_prec(lhs, left_prec)
@@ -495,7 +486,7 @@ fn format_hints(hints : Array[QueryHint]) -> String {
 }
 
 ///|
-/// Pretty-prints a complete TraceQL v2 query in canonical formatting.
+/// Pretty-prints a complete TraceQL query in canonical formatting.
 pub fn format_query(query : Query) -> String {
   let buf = StringBuilder()
   if query.has_implicit_root {

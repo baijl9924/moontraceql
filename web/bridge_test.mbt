@@ -41,7 +41,7 @@ test "web bridge: inspect, cache hit, analyze, waterfall, format, diff, and ReDo
   )
   assert_true(ranged.contains("\"ok\":true"))
   assert_true(ranged.contains("\"mode\":\"range\""))
-  assert_true(ranged.contains("\"bucket_count\":7"))
+  assert_true(ranged.contains("\"bucket_count\":8"))
 
   let ranged_null = @web.analyze_range_query_json(
     data, "{} | count_over_time()", "2s", "null", false,

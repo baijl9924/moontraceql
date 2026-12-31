@@ -392,12 +392,11 @@ fn parse_attributes(
         let item_path = "\{path}[\{i}]"
         match items[i] {
           Object(kv) => {
+            // An empty key is stored and can be queried as `span.""`
             let key = get_opt_string(kv, "key", "", item_path)
-            if key != "" {
-              match kv.get("value") {
-                Some(v) => map[key] = parse_any_value(v, "\{item_path}.value")
-                None => map[key] = Nil
-              }
+            match kv.get("value") {
+              Some(v) => map[key] = parse_any_value(v, "\{item_path}.value")
+              None => map[key] = Nil
             }
           }
           _ =>

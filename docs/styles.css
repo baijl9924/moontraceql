@@ -574,6 +574,26 @@ a {
   font-weight: 500;
 }
 
+.literal-note {
+  margin-block: 0.7rem 0;
+  padding: 0.55rem 0.85rem;
+  border-radius: 8px;
+  border: 1px solid var(--warn);
+  background: color-mix(in srgb, var(--warn) 9%, var(--surface));
+  font-size: 0.88rem;
+}
+
+.literal-note[hidden] {
+  display: none;
+}
+
+.dialect-field {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  font-size: 0.8rem;
+}
+
 .quality-notes {
   margin-block: 0.45rem 0.65rem;
   padding: 0.55rem 0.75rem;

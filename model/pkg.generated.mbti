@@ -6,6 +6,8 @@ import {
 }
 
 // Values
+pub fn format_duration_clock(Int64) -> String
+
 pub fn format_duration_ns(Int64) -> String
 
 pub fn is_all_zero_id(String) -> Bool
@@ -25,6 +27,8 @@ pub fn parse_otlp_ndjson(String, strict? : Bool) -> TraceStore raise OtlpParseEr
 pub fn parse_traces_auto(String, strict? : Bool) -> TraceStore raise OtlpParseError
 
 pub fn parse_zipkin_v2_json(String, strict? : Bool) -> TraceStore raise OtlpParseError
+
+pub fn root_label(String, String) -> String
 
 // Errors
 #derive(Eq, @debug.Debug)
@@ -77,6 +81,7 @@ pub(all) struct Span {
   mut nested_set_left : Int32
   mut nested_set_right : Int32
   mut nested_set_parent : Int32
+  mut in_tree : Bool
 }
 pub fn Span::duration_ns(Self) -> Int64
 pub fn Span::is_ancestor_of(Self, Self) -> Bool

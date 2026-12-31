@@ -1,0 +1,31 @@
+// Generated file, DON'T EDIT IT
+package "baijl9924/moontraceql/cmd/command"
+
+import {
+  "moonbitlang/core/debug",
+}
+
+// Values
+pub fn failure(Bool, String) -> Outcome
+
+pub fn parse(Array[String]) -> Result[Command, Outcome]
+
+// Errors
+
+// Types and methods
+pub struct Command {
+  file : String?
+  // private fields
+}
+pub fn Command::run(Self, String?) -> Outcome
+pub fn Command::unreadable(Self, String) -> Outcome
+
+#derive(Eq, @debug.Debug)
+pub(all) struct Outcome {
+  text : String
+  exit_code : Int32
+}
+
+// Type aliases
+
+// Traits

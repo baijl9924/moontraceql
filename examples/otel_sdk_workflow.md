@@ -59,7 +59,7 @@ name = "demo/otel-consumer"
 version = "0.1.0"
 
 import {
-  "baijl9924/moontraceql@0.2.0",
+  "baijl9924/moontraceql@0.4.0",
 }
 ```
 

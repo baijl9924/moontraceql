@@ -1,0 +1,905 @@
+{ span."a\"b" = 1 }
+{ .a."b"."c" = 1 }
+{ . foo = 1 }
+{ span. foo = 1 }
+{ span .foo = 1 }
+{ .1foo = 1 }
+{ .1 = 1 }
+{ .1 < 1 }
+{ .5s < 1s }
+{ .漢字 = 1 }
+{ .a.漢字 = "x" }
+{ .a..b = 1 }
+{ .a. = 1 }
+{ .duration = 1s }
+{ .true = 1 }
+{ .nil != nil }
+{ span.status = error }
+{ span.duration = 1s }
+{ duration>1s&&duration<2s }
+{ span:duration>1s }
+{ span: duration > 1s }
+{ span :duration > 1s }
+{ span:nestedSetLeft > 1 }
+{ span:nestedSetParent > 1 }
+{ span:traceDuration > 1s }
+{ trace:rootServiceName = "x" }
+{ trace:name = "x" }
+{ event:duration > 1s }
+{ link:traceId = "x" }
+{ link:spanId = "x" }
+{ traceID = "x" }
+{ spanID = "x" }
+{ parentID = "x" }
+{ rootName = "x" }
+{ rootServiceName = "x" }
+{ traceDuration > 1s }
+{ statusMessage = "x" }
+{ foo = 1 }
+{ scope.foo = 1 }
+{ parent = 1 }
+{ childCount = 1 }
+{ Duration > 1s }
+{ STATUS = error }
+{ status = ERROR }
+{ kind = Server }
+{ TRUE }
+{status=error}
+{ .s = "a\nb" }
+{ .s = "a\qb" }
+{ .s = "a\x41b" }
+{ .s = "a\u0041b" }
+{ .s = "a\101b" }
+{ .s = "a\0b" }
+{ .s = "a\ab" }
+{ .s = "a\'b" }
+{ .s = "a\/b" }
+{ .s = "a␤b" }
+{ .s = `a␤b` }
+{␤.n = 1␤}
+{␉.n = 1␉}
+{ .s =~ "\\d+" }
+{ .s =~ "\d+" }
+{ .s = "" }
+{ .s = "a" "b" }
+{ .n = 1 } // comment
+{ .n = 1 } # comment
+{ .n = 1 /* c */ }
+/* c */ { .n = 1 }
+// c
+{ .n = 1 // c␤ }
+{ .n = 1 && }
+{ && .n = 1 }
+{ .n == 1 }
+{ .n = = 1 }
+{ .n = 1 and .f = 2 }
+{ (.n = 1 }
+{ .n = 1) }
+{ ((.n = 1)) }
+{ .n = 1 } }
+{ .n = 1, .f = 2 }
+{ .s =~ .t }
+{ .s =~ 1 }
+{ .s =~ "[" }
+{ .s =~ "a{2,1}" }
+{ .s =~ "a{1001}" }
+{ .s =~ "(?=a)" }
+{ .s =~ "a**" }
+{ .s =~ "\\1" }
+{ .s =~ "(?P<n>a)" }
+{ .s =~ "(?<n>a)" }
+{ .s =~ "\\pL+" }
+{ .s =~ "\\p{Greek}" }
+{ .s =~ "\\p{Nope}" }
+{ .s =~ "\\Qa.b\\E" }
+{ .s =~ "a{,3}" }
+{ .s =~ "a{1000}" }
+{ .s =~ "(a{1000}){1000}" }
+{ .s =~ "[[:alpha:]]" }
+{ .s =~ "[[:nope:]]" }
+{ .s =~ "[b-a]" }
+{ .s =~ "(?i)abc" }
+{ .s =~ "(?x)abc" }
+{ .s =~ "a|*" }
+{ .s =~ "(" }
+{ .s =~ ")" }
+{ .s =~ "\\" }
+{ .s =~ "\\C" }
+{ .s =~ "\\z" }
+{ .s =~ "\\Z" }
+{ name =~ "[" }
+{ duration =~ "1" }
+{ 1 =~ "1" }
+{ "a" =~ "a" }
+{ "a" =~ .s }
+{ true =~ "a" }
+{ .s =~ nil }
+{ .s =~ error }
+{ .s =~ true }
+{ .s =~ name }
+{ .s =~ duration }
+{ .s =~ "a" + "b" }
+{ .a =~ "a" =~ "b" }
+{ .a < 1 < 2 }
+{ .a = 1 = 2 }
+{ .a = .b = .c }
+{ .a = .b != .c }
+{ 1 < 2 < 3 }
+{ 1 = 1 = 1 }
+{ 1 = 1 = true }
+{ (1 = 1) = 1 }
+{ true && 1 }
+{ true && .n }
+{ .n && 1 }
+{ "a" || true }
+{ .n = true }
+{ .n > true }
+{ .n > error }
+{ .n = client }
+{ .n > nil }
+{ nil }
+{ nil = nil }
+{ nil != nil }
+{ nil = 1 }
+{ 1 = nil }
+{ 1 != nil }
+{ nil != 1 }
+{ nil != true }
+{ .a != nil && .b }
+{ .a + 1 != nil }
+{ .a = 1 != nil }
+{ .a != nil != nil }
+{ nil != nil != nil }
+{ -nil = 1 }
+{ !nil }
+{ !true }
+{ !1 }
+{ !(1 = 1) }
+{ -true = 1 }
+{ -"a" = 1 }
+{ -1s < 0 }
+{ !.a = .b }
+{ !.a && .b }
+{ !(.a = 1) = .b }
+{ -.a + .b = 1 }
+{ -.a * .b = 1 }
+{ .a - -.b = 1 }
+{ .a--.b = 1 }
+{ .a -1 = 1 }
+{ duration -1 = 1 }
+{ duration-1 = 1 }
+{ duration+1 = 1 }
+{ duration*2 = 1 }
+{ 1+1=2 }
+{ 1-1=0 }
+{ 2*3=6 }
+{ "a"="a" }
+{ .n>=1&&.n<=2 }
+{ (.n)>=1 }
+{ .n*2 = 4 }
+{ .n/2 = 1 }
+{ .n%2 = 1 }
+{ .n^2 = 4 }
+{ .n+.f = 4 }
+{ span.n)=1 }
+{ span.n}
+{ .n}
+{} | topk(3)
+rate()
+{} | with (a=1)
+{} with (most_recent=true)
+{} with (most_recent=1)
+{} with (foo=true)
+{} with ()
+{} with (sample=0.5)
+{} with (a=1, b="x", c=1s, d=error, e=server, f=1.5, g=true)
+{} with (a=.b)
+{} with (a=-1)
+{} with (a=nil)
+{} with (a=1) with (b=2)
+{} | sum(duration)
+{} | count()
+{} | min(duration) > 1s | max(duration) > 1s
+{} | min(duration) + 1 > 1s
+{} | min(duration) * 2 > 1s
+{} | (min(duration)) > 1s
+{} | min(duration) > (1s)
+{} | min(duration) > 1s + 1s
+{} | min(duration) > -1s
+{} | count() > -1
+{} | count() = 1 = 2
+{} | min(duration) =~ "a"
+{} | count() !~ "1"
+{} | count() = true
+{} | count() = error
+{} | count() = nil
+{} | min(.n) > .n
+{} | 1 > 0
+{} | count() && true
+count() > 1
+by(name)
+select(name)
+coalesce()
+by(name) | count() > 1
+count() > 1 | { .n = 1 }
+avg(duration) > 1s
+1 = 1
+({}) | count() > 1
+{} | select()
+{} | select(.a,)
+{} | select(.a .b)
+{} | select(.n + 1)
+{} | select(1)
+{} | select(name, name)
+{} | select(parent.name)
+{} | by()
+{} | by(name, status)
+{} | by(name) by(status)
+{} | coalesce(1)
+{} | coalesce
+{} | by(true)
+{} | by(nil != .a)
+{} | {}
+{} | ({} >> {})
+{} | {} >> {}
+{} | ({} | count() > 1)
+{} | ({} | count() > 1) >> ({})
+{} {}
+{} + {}
+{} = {}
+{} ! {}
+{} !& {}
+{} & {}
+{} | | {}
+| {}
+{} |
+{} >>
+>> {}
+{} > > {}
+{} ! >> {}
+{} !>>> {}
+{} &! {}
+{} >>{}
+{}>>{}
+{}!>>{}
+{}&>>{}
+{}!~{}
+{}~{}
+{} ~~ {}
+{} && {} && {}
+{} || {} && {} || {}
+{} && {} | count() > 1
+{ .s =~ "a*+" }
+{ .s =~ "a??" }
+{ .s =~ "a???" }
+{ .s =~ "a{2}{3}" }
+{ .s =~ "a{2}*" }
+{ .s =~ "a{2}?" }
+{ .s =~ "(a*)*" }
+{ .s =~ "(?i)*" }
+{ .s =~ "(?i)*a" }
+{ .s =~ "a(?i)b*" }
+{ .s =~ "*" }
+{ .s =~ "(*)" }
+{ .s =~ "a|*b" }
+{ .s =~ "^*" }
+{ .s =~ "$+" }
+{ .s =~ "\\b+" }
+{ .s =~ "\\12" }
+{ .s =~ "\\123" }
+{ .s =~ "\\0" }
+{ .s =~ "\\08" }
+{ .s =~ "\\8" }
+{ .s =~ "\\G" }
+{ .s =~ "\\e" }
+{ .s =~ "\\E" }
+{ .s =~ "\\Qa" }
+{ .s =~ "\\u0041" }
+{ .s =~ "\\x41" }
+{ .s =~ "\\x{41}" }
+{ .s =~ "\\x{110000}" }
+{ .s =~ "\\x4" }
+{ .s =~ "\\_" }
+{ .s =~ "\\-" }
+{ .s =~ "\\/" }
+{ .s =~ "\\é" }
+{ .s =~ "[\\d-z]" }
+{ .s =~ "[a-\\d]" }
+{ .s =~ "[a\\Qb]" }
+{ .s =~ "[]a]" }
+{ .s =~ "[^]a]" }
+{ .s =~ "[]" }
+{ .s =~ "[^]" }
+{ .s =~ "[a-]" }
+{ .s =~ "[-a]" }
+{ .s =~ "[a-c-e]" }
+{ .s =~ "[a--]" }
+{ .s =~ "[[:word:]]" }
+{ .s =~ "[[:^alpha:]]" }
+{ .s =~ "[:alpha:]" }
+{ .s =~ "[\\b]" }
+{ .s =~ "[\\pL\\d]" }
+{ .s =~ "\\p{^Greek}" }
+{ .s =~ "\\p{Latin}" }
+{ .s =~ "\\p{Lu}" }
+{ .s =~ "\\p{L" }
+{ .s =~ "\\pX" }
+{ .s =~ "(?P<a>x)(?P<a>y)" }
+{ .s =~ "(?P<a>x)(?<a>y)" }
+{ .s =~ "(?P<>x)" }
+{ .s =~ "(?P<1a>x)" }
+{ .s =~ "(?P=a)" }
+{ .s =~ "(?P<a-b>x)" }
+{ .s =~ "(?<a" }
+{ .s =~ "(?" }
+{ .s =~ "(?i" }
+{ .s =~ "(?i-)" }
+{ .s =~ "(?-)" }
+{ .s =~ "(?)" }
+{ .s =~ "(?i-s:a)" }
+{ .s =~ "(?im-sU)a" }
+{ .s =~ "(?ii)a" }
+{ .s =~ "(?!a)" }
+{ .s =~ "(?<=a)b" }
+{ .s =~ "(?#c)a" }
+{ .s =~ "a{2" }
+{ .s =~ "a{,2}" }
+{ .s =~ "a{2,}" }
+{ .s =~ "a{2,x}" }
+{ .s =~ "a{0}" }
+{ .s =~ "a{0,0}b" }
+{ .s =~ "{2}" }
+{ .s =~ "a{01}" }
+{ .s =~ "(a{100}){10}" }
+{ .s =~ "(a{100}){11}" }
+{ .s =~ "(a{100}b{100}){10}" }
+{ .s =~ "((a{10}){10}){10}" }
+{ .s =~ "((a{10}){10}){11}" }
+{ .s =~ "(abcdefghijklmnopqrstuvwxyz){1000}" }
+{ .s =~ "(a{2,}){501}" }
+{ .s =~ "((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((a))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))" }
+{ .s =~ "a||b" }
+{ .s =~ "|" }
+{ .s =~ "()" }
+{ .s =~ "(|a)" }
+{ .s =~ "(a" }
+{ .s =~ "a)" }
+{ name =~ "(?i)l[0-2]" }
+{ name =~ "L\\d" }
+{ name =~ "[[:upper:]]\\d" }
+{ name =~ "\\w+\\.\\w+" }
+{ name =~ "(cart|ledger)\\..*" }
+{ name =~ "^cart.*$" }
+{ name =~ "cart|ping|pong" }
+{ name =~ "p[io]ng" }
+{ name =~ "(?-i)L1" }
+{ name =~ "\\p{Lu}\\d" }
+{ name =~ "\\Qcart.load\\E" }
+{ name =~ ".{2}" }
+{ name =~ ".{4,5}" }
+{ name =~ "[^a-z]*" }
+{ name =~ "\\D*" }
+{ name =~ "\\S+" }
+{ name =~ "\\S+ \\S+" }
+{ name =~ "\\bcart\\b.*" }
+{ name =~ ".*\\bload" }
+{ name =~ "\\Aping\\z" }
+{ name !~ "L\\d|chunk.*" }
+{ .sql =~ "INSERT.INTO ledger" }
+{ .sql =~ "INSERT\\sINTO ledger" }
+{ .sql =~ "INSERT$(?s:.)INTO ledger" }
+{ .sql =~ "(?m)INSERT$(?s:.)^INTO ledger" }
+{ .sql =~ "[^\\n]*" }
+{ .s =~ "\\p{Old_Italic}" }
+{ .s =~ "\\p{LC}" }
+{ .s =~ "\\p{Any}" }
+{ .s =~ "\\p{Letter}" }
+{ .s =~ "\\p{^^L}" }
+{ .s =~ "\\pN" }
+{ .s =~ "\\p^" }
+({ name != "x" } | by(kind)) >> ({ name = "L1" })
+({ name = "L1" }) << ({ name != "x" } | by(kind))
+({ name != "x" } | by(kind)) >> ({ name != "" } | by(status))
+({ name != "x" } | by(kind)) && ({ name = "L1" })
+({ name != "x" } | by(kind)) || ({ name = "L1" })
+({ name != "x" } | by(kind)) !>> ({ name = "L1" })
+({ name != "x" } | by(kind)) &>> ({ name = "L1" })
+({ name != "x" } | by(kind)) ~ ({ name = "L2" })
+{ name != "x" } | by(kind) | {} > {}
+{ name != "x" } | by(kind) | { status = error } > {}
+{ name != "x" } | by(kind) | { status = error } && {}
+{ name != "x" } | by(kind) | { status = error } || {}
+{ .http.status_code != 1.5 && duration != 1.5s } | by(span.http.status_code)
+{ .http.status_code != 1.5 } | by(span.http.status_code)
+{ span.http.status_code != 1.5 } | by(span.http.status_code)
+{ span.http.status_code != 1.5 && kind != client } | by(span.http.status_code)
+{ span.http.status_code != 1.5 && name != "x" } | by(kind) 
+{ .http.status_code != 1.5 && name != "x" } | by(kind) 
+{ .http.status_code != 1.5 && span.http.status_code != nil }
+{ .http.status_code != 1.5 || span.http.status_code != nil }
+{ span.http.status_code != 1.5 && span.http.status_code != nil }
+{ span.http.status_code != 1.5 || span.http.status_code != nil }
+{ .http.status_code != 1.5 } | select(span.http.status_code)
+{ .http.status_code != 1.5 } | select(.http.status_code)
+{ span.http.status_code != 1.5 } | select(span.http.status_code)
+{ .http.method = 7 } | by(span.http.method)
+{ .http.method = 7 && name != "x" } | by(span.http.method)
+{ .http.method = 7 && name != "x" } | by(.http.method)
+{ .http.method = 7 } | by(.http.method)
+{ .http.method = 7 } | by(kind)
+{ .cluster = 2 } | by(resource.cluster)
+{ .cluster = 2 } | by(.cluster)
+{ .cluster = 2 && name != "x" } | by(resource.cluster)
+{ resource.cluster = 2 } | by(resource.cluster)
+{ resource.cluster = 2 } | by(.cluster)
+{ .http.status_code = 502.0 } | { span.http.status_code != nil }
+{ .http.status_code = 502.0 && name != "x" } | max(span.http.status_code) > 0
+{ .http.status_code = 502.0 && name != "x" } | max(.http.status_code) > 0
+{ !(.n = server) }
+{ !(span.n = server) }
+{ !(span.n = server) && name != "x" }
+{ !(span.http.status_code = server) }
+{ !(span.http.status_code = server) && name != "x" }
+{ !(span.http.method = 5s) }
+{ !(resource.cluster = ok) }
+{ !(resource.cluster = ok) && kind != server }
+{ !(.cluster = ok) }
+{ !(resource.service.name = ok) }
+{ !(resource.service.name = 3) }
+{ !(resource.service.name >= -3) }
+{ !(resource.service.name = 3) && name != "x" }
+{ instrumentation.stable && !(resource.service.name >= -3) }
+{ instrumentation.stable && !(resource.service.name = 3) }
+{ instrumentation.stable && !(resource.service.name = true) }
+{ instrumentation.stable }
+{ instrumentation.stable && resource.service.name != "x" }
+{ instrumentation.stable && !(resource.service.name = "x") }
+{ instrumentation.stable && !(resource.cluster = 3) }
+{ instrumentation.stable && !(resource.region = 3) }
+{ !(instrumentation.n = ok) }
+{ !(event.why = ok) }
+{ !(link.reason = ok) }
+{ .n = server || .n = 2 }
+{ span.n = server || span.n > 2 }
+{ span.n != server && span.n > 2 }
+{ !(span.n = server) && span.n > 2 }
+{ span.http.status_code > .25 || span.http.status_code != nil }
+{ span.http.status_code != nil || span.http.status_code > .25 }
+{ span.http.status_code > .25 || span.http.status_code != 5 }
+{ span.http.status_code > .25 || name = "ping" }
+{ .25 > span.http.status_code || name = "ping" }
+{ (.25 > span.http.status_code) = false || name = "ping" }
+{ (.25 > span.http.status_code) = false }
+{ span.http.status_code = "418" || span.http.status_code != nil }
+{ span.http.method = 7 || span.http.method != nil }
+{ span.http.method = 7 || span.http.method != nil } | select(kind) | by(span.http.method)
+{ resource.cluster = 2 || resource.cluster != nil }
+{ resource.cluster = 2 } || { resource.cluster != nil }
+{ .cluster = 2 || .cluster != nil }
+{ .http.method = 7 || .http.method != nil }
+{ resource.service.name = 5 || resource.service.name = "web" }
+{ span.http.method = 7 && span.http.method != nil }
+{} | by((5 % 0.0) <= .n)
+{} | by((5 / 0.0) <= .n)
+{} | by((-5 / 0.0) <= .n)
+{} | by((-5ms / 0.0) <= .n)
+{} | by((5.5 + 1e30) <= .n)
+{} | by((5.5 / 1e30) <= .n)
+{} | by((-1 * 0.0) <= .n)
+{} | by(-0.0 <= .n)
+{} | by((0.0 * -1.5) <= .n)
+{ !(span.n > 4) && span.n > 2 && name != "z" }
+{ !(duration > 4s) && duration > 1s }
+{ !(name = "L1") && name =~ "L.*" }
+{ !(name = "L1") && name =~ "L.*" && span.n > 0 }
+{ !(nestedSetLeft = 1) && nestedSetLeft < 3 }
+{ !(kind = client) && kind != server }
+{ !(status = ok) && status != unset }
+{ !(rootName = "L0") && rootName != "ping" }
+{ !(resource.service.name = "edge") && resource.service.name != "cart" }
+{ !(span.http.status_code = 200) && span.http.status_code > 100 }
+{ !(event:name = "retry") && event:name != "z" }
+{ !(event:name = "retry") && event:name != "z" && event:timeSinceStart < 200ms }
+{ !(instrumentation:name = "io.batch") && instrumentation:name != "z" }
+{ !(link:traceID = "a1000000000000000000000000000007") && link:traceID != "aa" }
+{ !(span:id = "b200000100000001") && span:id != "aa" }
+{ !(event.attempt = 1) && event.attempt < 3 }
+{ !(resource.region = "eu") && resource.region != "us" }
+{ !(resource.k8s.pod.name = "web-0") && resource.k8s.pod.name != "z" }
+{ !(trace:id = "a1000000000000000000000000000001") && trace:id != "aa" }
+{ !(traceDuration > 1s) && traceDuration > 100ms }
+{ !(statusMessage = "timeout") && statusMessage != "" }
+{ !(resource.region < 5) && name != "z" }
+{ !(resource.region < 1.5) && name != "z" }
+{ !(resource.region < -1.5) && name != "z" }
+{ !(resource.region > -1.5) && name != "z" }
+{ !(resource.region >= 0.0) && name != "z" }
+{ !(resource.region != 1.5) && name != "z" }
+{ !(resource.region != 1) && name != "z" }
+{ !(resource.region = 0.0) && name != "z" }
+{ !(resource.region = 0) && name != "z" }
+{ !(resource.region < "a") && name != "z" }
+{ !(resource.canary < "a") && name != "z" }
+{ !(resource.canary > -1.5) && name != "z" }
+{ !(resource.canary <= 1.5) && name != "z" }
+{ !(resource.canary <= 1) && name != "z" }
+{ !(resource.canary > -1) && name != "z" }
+{ !(resource.canary != 1.5) && name != "z" }
+{ !(resource.weight < 5) && name != "z" }
+{ !(resource.weight < "z") && name != "z" }
+{ !(resource.weight != true) && name != "z" }
+{ !(resource.replicas < 1.5) && name != "z" }
+{ !(resource.replicas < "z") && name != "z" }
+{ !(span.db < 5) && name != "z" }
+{ !(span.ok < 5) && name != "z" }
+{ !(span.ok < 5) && event:name != "z" }
+{ !(span.f < 5) && event:name != "z" }
+{ !(span.n < 5.5) && event:name != "z" }
+{ !(instrumentation.stable < 5.5) && name != "z" }
+{ !(instrumentation.scope.kind < 5.5) && name != "z" }
+{ !(event.final < 5.5) && name != "z" }
+{ !(event.why < 5.5) && name != "z" }
+{ !(event.final < 5.5) }
+{ !(resource.canary < 1.5) }
+{ !(event.why < 5) && name != "z" }
+{ !(event.why != 5) && name != "z" }
+{ !(event.why = 0) && name != "z" }
+{ !(link.weight < 5) && name != "z" }
+{ !(link.weight < "z") && name != "z" }
+{ !(resource.region = false) && name != "z" }
+{ !(resource.weight =~ ".*") && name != "z" }
+{ !(resource.weight !~ "x") && name != "z" }
+{ !(resource.weight =~ "x.*") && name != "z" }
+{ !(resource.weight = "") && name != "z" }
+{ !(resource.weight != "x") && name != "z" }
+{ !(span.n = "") && event:name != "z" }
+{ !(span.db = "") && event:name != "z" }
+{ !(span.tags < 5) && event:name != "z" }
+{ !(span.nums < "z") && event:name != "z" }
+({ resource.service.name != "cart" } !< { 200 >= resource.service.name }) | by(.code)
+({ resource.service.name != "cart" } !< { 200 >= resource.service.name })
+{ 200 >= resource.service.name } | by(.code)
+{ 200 >= resource.service.name }
+{ resource.service.name != "cart" } | { 200 >= resource.service.name }
+{ resource.service.name != "cart" } | { 200 >= resource.service.name } | by(.code)
+{ resource.service.name != "cart" } | { resource.service.name <= 200 } | by(.code)
+{ resource.service.name <= 200 } | by(.code)
+{ resource.service.name = 5 } | by(.code)
+{ resource.service.name != "cart" || resource.service.name = 5 } | by(.code)
+{ resource.service.name != "cart" || resource.service.name = 5 }
+{ resource.service.name != "cart" } | { resource.service.name = 5 }
+{ resource.service.name = 5 } || { resource.service.name != "cart" }
+{ resource.service.name = 5 } || { resource.service.name = "web" }
+{ resource.service.name = 5 || resource.service.name != "edge" } | by(resource.service.name)
+{ resource.service.name = 5 || name != "x" } | by(resource.service.name)
+{ resource.service.name = 5 || name != "x" }
+{ resource.service.name = 5 }
+{ resource.service.name != 200 }
+{ resource.service.name != 200 || .code = "x" }
+{ 200 >= resource.service.name || .code = "x" }
+{ 200 >= resource.service.name } || { resource.service.name = "cart" }
+{ 200 >= resource.service.name || resource.service.name = "zz" } | by(.code)
+({ resource.service.name = "cart" } !< { 200 >= resource.service.name }) | by(.code)
+({ resource.service.name = "cart" } || { 200 >= resource.service.name }) | by(.code)
+({ resource.service.name != "cart" } || { 200 >= resource.service.name }) | by(.code)
+({ name = "zz" } !< { 200 >= resource.service.name }) | by(.code)
+({ name = "zz" } !< { 200 >= resource.service.name }) | by(span.code)
+({ name = "zz" } !< { 200 >= resource.service.name }) | by(resource.replicas)
+({ name = "zz" } !< { 200 >= resource.replicas }) | by(resource.replicas)
+{ 200 >= resource.replicas } | by(resource.replicas)
+{ 200 >= resource.replicas } | by(.code)
+({ name = "zz" } !< { 200 >= resource.replicas }) | by(.code)
+({ name = "zz" } || { 200 >= resource.replicas }) | by(.code)
+{ (resource.service.name = 5) = false && resource.service.name != "x" }
+{ resource.service.name != 6 && resource.service.name != "x" }
+{ resource.service.name != 5 && resource.service.name != "x" }
+{ !(resource.service.name = 5) && resource.service.name != "x" }
+{ (resource.cluster = 2) = false && resource.cluster != "x" }
+{ (resource.cluster = 2) = false && resource.cluster != nil }
+{ (resource.cluster != 3) && resource.cluster != nil }
+{ (resource.cluster != 2) && resource.cluster != nil }
+{ (resource.cluster != 2) && resource.cluster != nil && name != "x" }
+{ (span.http.method = 7) = false && span.http.method != "x" }
+{ (span.http.method = 8) = false && span.http.method != nil }
+{ (resource.service.name = 5) = false && resource.service.name != nil }
+{ (resource.service.name = 7) = false && resource.service.name != nil }
+{ (resource.service.name = 7) = false && resource.replicas != nil }
+{ !(event:name !~ "m-1" && span.code <= 1h30m) }
+{ (event:timeSinceStart < 1d && span.f != 1ns) = resource.canary } | select(.pod)
+{ !(nestedSetParent != 30 && span.http.status_code = 1ns) }
+{ !(nestedSetParent != 30 && span.n = 1ns) }
+{ !(nestedSetParent != 30 && span.n = 55555) }
+{ !(nestedSetParent != 30 && span.n = server && span.m = server) }
+{ !(nestedSetParent != 30 && span.n = server && span.code = 200) }
+{ !(nestedSetParent != 30 && nestedSetLeft != 99 && span.n = server && span.code = 200) }
+{ !(nestedSetParent != 30 && resource.region = server) }
+{ !(nestedSetParent != 30 && instrumentation.n = server) }
+{ (1.5s / 0.0) > span:duration }
+{ span:duration < (1.5s / 0.0) }
+{ span:duration > (1.5s / 0.0) }
+{ span:duration > (-1.5s / 0.0) }
+{ span:duration < (-1.5s / 0.0) }
+{ span:duration != (0.0 / 0.0) }
+{ span:duration = (0.0 / 0.0) }
+{ span:duration = (1.5s / 0.0) }
+{ span:duration != (1.5s / 0.0) }
+{ traceDuration < (1.5s / 0.0) }
+{ (1.5s / 0.0) > traceDuration }
+{ duration < 1e30 }
+{ duration > 1e30 }
+{ 1e30 > duration }
+{ duration > -1e30 }
+{ duration > 1.5 }
+{ duration >= 1.5 }
+{ duration < 3000000.5 }
+{ duration <= 2999999.5 }
+{ duration >= 3000000.5 }
+{ duration > 2999999.5 }
+{ duration != 3000000.5 }
+{ traceDuration >= 5999999.5 }
+{ traceDuration > 5999999.5 }
+{ traceDuration < 6000000.5 }
+{ traceDuration <= 5999999.5 }
+{ .n < (1.5 / 0.0) }
+{ .f < (1.5 / 0.0) }
+{ .f > (0.0 / 0.0) }
+{ .f != (0.0 / 0.0) }
+{ .f = (0.0 / 0.0) }
+# The clauses in CONFORMANCE.md
+{ !(status = ok) }
+{} | select(name) | max(duration) > 0
+{} | select(name) | max(.n) > 0
+{} | select(.n) | max(.n) > 0
+{ .n > 0 } | select(name) | max(.n) > 0
+{ (-2) ^ 2 = 4 }
+{ (-2) ^ 2 = 1 }
+{ (-2) ^ 2 = -4 }
+{ 3 ^ 2 = 8 }
+{ 2.0 ^ 3 = 8 }
+{ 2.0 ^ 3 = 9 }
+{ 2 ^ 3.0 = 8 }
+{ span:id = "b200000100000002" || span:id = "b200000100000004" } >> { span:id = "b200000100000003" }
+{ name = "relay.fwd" } ~ { name =~ "relay.*" }
+{ .n >= 2 } && { .db = "redis" }
+{ .n >= 2 } && { .db = "nothing" }
+{ parent.name = "edge" }
+{} | by(childCount)
+{ .n = 0x10 }
+{} | count() + count() = 2
+({} | count()) + ({} | count()) = 2
+{ -2 ^ 2 = -4 }
+{ -2 ^ 2 = 4 }
+{ .a+1 = 7 }
+{ .n + 1 = 3 }
+{ resource.app.kubernetes.io/name = "edge-app" }
+{ nil != .n = false }
+{ nil != (.n + .f) }
+{} | max(name) = "foo"
+{} | avg("foo") = "bar"
+{} | min(1) = "foo"
+{} | avg(childCount) > "foo"
+{ span.sql =~ "INSERT.*ledger" }
+{ span.sql =~ "(?-s)INSERT.*ledger" }
+{ statusMessage = "" }
+{ event:name != "retry" }
+{ .nosuch || true }
+{ !.nosuch }
+{ name =~ "relay.orphan.*" }
+{ name = "relay.root" } >> { name =~ "relay.orphan.*" }
+{ name = "relay.orphan" } > { name = "relay.orphan.child" }
+{ 2 ^ 3 = 9 }
+{ 2 ^ 3 = 8 }
+{ (-2) ^ 2 = 0 }
+{} | select(name) | count() > 0
+{} | avg(.neg) != 0
+{ .n < 0 } | avg(.n) > 0
+{ .n < 0 } | avg(.n) < 0
+{ span:id = "b200000100000002" || span:id = "b200000100000004" } &>> { span:id = "b200000100000003" }
+{ 1 / 0 = 1 }
+{ .n = 1 / 0 }
+{} | by(resource.nosuch) | count() > 1
+{} | select(childCount)
+{} | select(parent)
+{} | select(parent.span.n)
+{} | select(name, childCount)
+{} | max(childCount) > 1
+{ childCount != nil }
+{ parent != nil }
+{ parent = nil }
+{ parent.n = 1 }
+{} | coalesce() | by(parent.name)
+# Arrays, unreadable values, service names, repeated scopes
+{ span.http.method != nil }
+{ span.http.method = "GET" }
+{ span.http.method = "GET" || span.http.method = 7 }
+{ span.http.method = 7 }
+{ span.http.method != "x" }
+{ span.http.method != 9 }
+{ .http.method != nil }
+{ .http.method = "GET" }
+{ span.http.method != nil && span.http.method = 7 }
+{ span.http.method = "GET" } | by(span.http.method)
+{ name != "x" } | by(span.http.method)
+{ .n = server || name != "x" }
+{} | max(.n) > 0
+{} | max(.n) <= 3.75
+{} | min(.n) <= 3.75
+{} | sum(.n) <= 9
+{} | sum(.n) != 100
+{} | avg(.n) <= 9
+{} | avg(.n) != 100
+{} | max(.n) != 100
+{} | min(.n) != 100
+{} | min(.n) = 1
+{} | sum(.nums) != 100
+{} | sum(.nums) = 100
+{} | max(.weights) != 100
+{} | max(.tags) != 100
+{ trace:id != nil } | max(.weights) > 0
+{ event:name = "" }
+{ event:name != "" }
+{ event:name = "retry" }
+{ event:name =~ "" }
+{ event:name =~ ".*" }
+{ event:name !~ "x" }
+{ event:name <= "" }
+{ event:timeSinceStart = 0s }
+{ event:timeSinceStart = 0 }
+{ event:timeSinceStart = 1ms }
+{ event:timeSinceStart != 0s }
+{ link:spanID = "" }
+{ link:traceID = "" }
+{ event:name = "" && event.attempt = 1 }
+{ event:name = "" && event.attempt != nil }
+{ event:name = "" || span.n = 5 }
+{} | max(.nums) > 1
+{} | max(.nums) > 7
+{} | max(.nums) >= 5
+{} | max(.nums) < 6
+{} | max(.nums) = 5
+{} | max(.nums) = 9
+{} | max(.nums) != 5
+{} | min(.nums) > 1
+{} | sum(.nums) > 1
+{} | sum(.nums) = 5
+{} | sum(.nums) = 1
+{} | 1 < max(.nums)
+{} | max(.nums) > min(.nums)
+{} | max(.nums) = max(.nums)
+{} | max(.nums) >= max(.nums)
+{} | max(.nums) != min(.nums)
+{} | max(.weights) > 1
+{} | max(.tags) > 1
+{} | count() > max(.nums)
+{} | count() < max(.nums)
+{} | max(.nums) != 555 | by(name)
+{} | max(.mixed) != 555
+{} | min(.mixed) != 555
+{} | sum(.mixed) != 555
+{} | avg(.mixed) != 555
+{} | max(span.route) != 555
+{} | min(span.route) != 555
+{} | max(.n) != 555
+{} | min(.n) != 555
+{} | max(.mix) != 555
+{} | max(.flags) != 555
+{} | max(.region) != 555
+{} | min(.weights) != 555
+{} | sum(.weights) != 555
+{} | min(.nums) != 555
+{} | sum(.nums) != 555
+{} | avg(.nums) != 555
+{} | avg(.weights) != 555
+{} | min(.tags) != 555
+{} | sum(.tags) != 555
+{} | avg(.tags) != 555
+{ .n = 5 }
+{ .n != nil }
+{ .n != "zz" }
+{ .n = 5 || .n = "w" }
+{ .n = 5 || .lvl >= 0 } | by(.n)
+{ .n = 5 || span.lvl >= 0 } | by(.n)
+{ .n != nil || span.lvl >= 0 } | by(.n)
+{} | by(.n)
+{} | max(.n) != 77
+{ resource.n = 5 }
+{ resource.service.name != nil }
+{ resource.service.name != nil } | by(resource.service.name)
+{ resource.service.name = 5 || span.lvl >= 0 } | by(resource.service.name)
+{ resource.service.name = "" }
+{ resource.service.name != "edge" }
+{ rootServiceName = "" }
+{} | by(rootServiceName)
+{ .service.name = 5 } | by(.service.name)
+{ .service.name = "w" } | by(.service.name)
+{ resource.pod = 5 || resource.pod = "w" } | by(resource.pod)
+{ resource.pod != nil } | by(resource.pod)
+{ .pod = 5 || .pod != nil } | by(.pod)
+{ span.http.method = 5 || span.http.method = "w" } | by(span.http.method)
+{ span.http.method = 5 && span.lvl >= 0 }
+{ span.http.method = "w" && span.lvl >= 0 }
+{ span.n = 5 && span.lvl >= 0 }
+{ span.n != nil && span.lvl >= 0 }
+{ span.n = 5 && span.n = "w" }
+{ span.n != 5 && span.n != "w" }
+{ resource.n != nil && span.lvl >= 0 }
+{ resource.n = 5 && span.lvl >= 0 }
+{ resource.n = 5 && resource.n != nil }
+{ event.n != nil }
+{ event.n = 5 && span.lvl >= 0 }
+{ .n = 5 || event.n = 5 }
+{ !(.n = 5) }
+{ !(.n = 5) && .n != "q" }
+{ span.n = 5 || span.n = "w" || span.lvl >= 0 } | by(span.n)
+{ resource.service.name != "cart" || resource.service.name = 6 }
+{ resource.service.name != "cart" || resource.service.name != 6 }
+{ resource.service.name = "" || resource.service.name = 6 }
+{ resource.service.name != "cart" && resource.service.name != 6 }
+{ resource.service.name = "" && resource.service.name = 5 }
+{ resource.service.name != nil && resource.service.name = 5 }
+{ resource.service.name != nil && resource.service.name = 6 }
+{ resource.service.name != nil || resource.service.name = 6 }
+{ .service.name != "cart" || .service.name = 6 }
+{ .service.name != "cart" || .service.name = 5 }
+{ .service.name = 6 }
+{ .service.name = "" }
+{ resource.service.name = 6 } || { resource.service.name = "" }
+{ resource.service.name != "cart" || resource.n = 6 }
+{ resource.service.name != "cart" || resource.n = 6 || resource.service.name = 6 }
+{ !(resource.service.name = 6) }
+{ !(resource.service.name = 6) && resource.service.name != "q" }
+{ resource.service.name = resource.n }
+{ (resource.service.name = 6) = false }
+{ resource.service.name = 6 || span.lvl >= 0 } | select(resource.service.name) | by(resource.service.name)
+{ .http.method = 7 }
+{ resource.http.method = 7 }
+{ .http.method = 7 || .n = 5 }
+{ !(span.tags < 5) && name != "z" }
+{ span.tags < 5 && event:name != "z" }
+{ !(span.tags < 5) }
+{ !(span.tags < 5) && event:name != "z" && name != "q" }
+{ !(span.tags = 5) && event:name != "z" }
+{ !(span.tags > 5) && event:name != "z" }
+{ !(span.nosuch < 5) && event:name != "z" }
+{ !(span.tags < 5) && event:timeSinceStart >= 0s }
+{ (!(instrumentation.stable != true)) = true }
+{ !(instrumentation.stable != true) }
+{ instrumentation.stable != true }
+{ instrumentation.stable = true }
+{ instrumentation.stable != nil }
+{} | { !(instrumentation.stable != true) }
+{ name != "q" } | { !(instrumentation.stable != true) }
+{} | { (!(instrumentation.stable != true)) = true }
+{ .weight > 0.0 } | { nil != span.db } | coalesce() | by(link.weight)
+{ .weight > 0.0 }
+{ .weight > 0.0 } | { nil != span.db }
+{ .weight > 0.0 } | { nil != span.db } | by(link.weight)
+{ name != "q" } | by(link.weight)
+{ .weight > 0.0 || link.weight != nil } | by(link.weight)
+{ .weight > 0.0 || link.weight != nil } | by(.weight)
+{ .n > 1 } | { .namespace < "GET /cart" || resource.region !~ "(?i)CART.*" } !< { instrumentation.n != event:timeSinceStart }
+{ .n > 1 }
+{ .n > 1 } | { instrumentation.n != event:timeSinceStart }
+{ .namespace < "GET /cart" || resource.region !~ "(?i)CART.*" } !< { instrumentation.n != event:timeSinceStart }
+{ .namespace < "GET /cart" || resource.region !~ "(?i)CART.*" }
+{ name != "q" } | { .namespace < "GET /cart" || resource.region !~ "(?i)CART.*" }
+{ .n > 1 } | { .namespace < "GET /cart" || resource.region !~ "(?i)CART.*" }
+{ .n > 1 } | { name = "q" } !< { instrumentation.n != event:timeSinceStart }
+{ .n > 1 || instrumentation.n != nil } | by(instrumentation.n)
+{ .n > 1 || instrumentation.n != nil } | by(.n)
+by(status) | coalesce() | sum(.n) <= 2
+{} | sum(.n) <= 2
+{} | sum(.n) != 77
+{} | max(.n) != 77
+{} | min(.n) != 77
+{} | avg(.n) != 77
+by(status) | coalesce() | sum(.n) != 77
+by(status) | sum(.n) != 77
+{} | by(.n)
+{ !(instrumentation.n > 1) && !(instrumentation.n < 30) && name != "q" }
+{ !(instrumentation.n > 1) && !(instrumentation.n < 30) }
+{ (!(instrumentation.n > 1) && !(instrumentation.n < 30)) }
+{ instrumentation.n > 1 && instrumentation.n < 30 }
+{ !(instrumentation.n < 30) && name != "q" }
+{ !(instrumentation.n > 1) && name != "q" }
+{ !(instrumentation.n > 1) && !(instrumentation.n < 30) && kind != server }

@@ -80,17 +80,9 @@ test "linter catches E002 non-string regex, E005 post-metrics stage, H001 self-c
   )
   assert_eq(d4[0].code, "W003")
 
-  let d5 = @linter.lint(@parser.parse("{ duration > \"slow\" }"))
+  let d5 = @linter.lint(@parser.parse("{ duration > \"many\" }"))
   assert_true(@linter.has_errors(d5))
   assert_eq(d5[0].code, "E003")
-
-  let parsed_bad_scalar = try {
-    ignore(@parser.parse("{ status = error } | count() > \"many\""))
-    true
-  } catch {
-    _ => false
-  }
-  assert_eq(parsed_bad_scalar, false)
 }
 
 ///|
@@ -111,6 +103,7 @@ test "linter catches unscoped parent attributes with W002 scope suggestions" {
     @parser.parse(
       "{ parent.service.name = \"gateway\" && parent..db.system = \"postgresql\" }",
     ),
+    dialect=Extended,
   )
   assert_eq(d.length(), 2)
   assert_eq(d[0].code, "W002")

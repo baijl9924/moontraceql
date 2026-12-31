@@ -147,8 +147,8 @@ test "tempo 2.9: multi-quantile quantile_over_time(span:duration, 0.5, 0.95)" {
     ) {
     MetricResults(m) => {
       assert_eq(m.series.length(), 2)
-      assert_eq(m.series[0].labels, [("quantile", "0.5")])
-      assert_eq(m.series[1].labels, [("quantile", "0.95")])
+      assert_eq(m.series[0].labels, [("p", Float(0.5))])
+      assert_eq(m.series[1].labels, [("p", Float(0.95))])
       assert_true(m.series[0].value is Some(_))
       assert_true(m.series[1].value is Some(_))
       assert_true(m.series[1].value.unwrap() >= m.series[0].value.unwrap())
@@ -158,18 +158,14 @@ test "tempo 2.9: multi-quantile quantile_over_time(span:duration, 0.5, 0.95)" {
 }
 
 ///|
-test "metrics: missing attribute separates matched_span_count from sample_count and yields None" {
+test "metrics: an attribute no span carries yields no series" {
   let store = @moontraceql.parse_otlp_auto(
     @moontraceql.extended_otlp_ndjson_dataset(),
   )
   match @moontraceql.execute(store, "{} | avg_over_time(span.does_not_exist)") {
-    MetricResults(m) => {
-      assert_eq(m.series.length(), 1)
-      assert_eq(m.series[0].value, None)
-      assert_eq(m.series[0].sample_count, 0)
-      assert_eq(m.series[0].matched_span_count, 21)
-      assert_true(m.series[0].formatted_value.contains("N/A"))
-    }
+    MetricResults(m) =>
+      // A group without a single value produces no series
+      assert_eq(m.series.length(), 0)
     _ => fail("Expected MetricResults")
   }
 }
@@ -214,8 +210,9 @@ test "formatter invariants: lossless duration and right-associative ^ parenthese
     @moontraceql.extended_otlp_ndjson_dataset(),
   )
   let queries = [
-    "{ duration > 619999us }", "{ (2 ^ 3) ^ 2 = 64 }", "{ 2 ^ 3 ^ 2 = 512 }", "{ resource.service.name = \"api-gateway\" } &>> { span:status = error }",
-    "{ span:status = error } !<< { resource.service.name = \"api-gateway\" }", "{} | quantile_over_time(span:duration, 0.5, 0.95) by (resource.service.name)",
+    "{ duration > 619999us }", "{ (2.0 ^ 3) ^ 2 = 64 }", "{ 2.0 ^ 3 ^ 2.0 = 512 }",
+    "{ resource.service.name = \"api-gateway\" } &>> { span:status = error }", "{ span:status = error } !<< { resource.service.name = \"api-gateway\" }",
+    "{} | quantile_over_time(span:duration, 0.5, 0.95) by (resource.service.name)",
   ]
   for i = 0; i < queries.length(); i = i + 1 {
     let orig = queries[i]
@@ -245,7 +242,7 @@ test "formatter invariants: lossless duration and right-associative ^ parenthese
     }
     _ => fail("Expected TraceResults")
   }
-  match @moontraceql.execute(store, "{ (2 ^ 3) ^ 2 = 64 }") {
+  match @moontraceql.execute(store, "{ (2.0 ^ 3) ^ 2 = 64 }") {
     TraceResults(r) => {
       let mut total = 0
       for j = 0; j < r.length(); j = j + 1 {
@@ -451,15 +448,17 @@ test "wide star-tree structural join scales linearly and returns empty set" {
 
 ///|
 test "regex compilation enforces pattern length and group nesting depth bounds" {
-  let deep = String::make(70, '(') + "a" + String::make(70, ')')
+  let deep = String::make(201, '(') + "a" + String::make(201, ')')
   let r_depth : Result[@regex.Regex, @regex.RegexError] = Ok(
     @regex.Regex::compile(deep),
   ) catch {
     e => Err(e)
   }
   assert_true(r_depth is Err(_))
+  let nested = String::make(200, '(') + "a" + String::make(200, ')')
+  assert_true(@regex.Regex::compile(nested).is_full_match("a"))
 
-  let huge = String::make(5000, 'a')
+  let huge = String::make(65537, 'a')
   let r_len : Result[@regex.Regex, @regex.RegexError] = Ok(
     @regex.Regex::compile(huge),
   ) catch {

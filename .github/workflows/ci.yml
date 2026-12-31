@@ -16,16 +16,18 @@ concurrency:
 
 jobs:
   check:
-    name: MoonBit Check & Multi-Target Test (${{ matrix.os }})
+    name: Check and test on four targets (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 25
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest]
-    steps:
-      - name: Configure git line endings
+    defaults:
+      run:
         shell: bash
+    steps:
+      - name: Keep line endings as they are
         run: git config --global core.autocrlf false
 
       - uses: actions/checkout@v4
@@ -39,26 +41,22 @@ jobs:
           node-version: "22"
 
       - name: Show MoonBit version
-        shell: bash
         run: moon version --all
 
-      - name: Type-check across all 4 targets with warnings denied
-        shell: bash
+      - name: Type-check across all targets with warnings denied
         run: |
           moon check --deny-warn --target wasm-gc
           moon check --deny-warn --target wasm
           moon check --deny-warn --target js
           moon check --deny-warn --target native
 
-      - name: Verify formatting and committed .mbti public interfaces
-        shell: bash
+      - name: Verify formatting and the committed interfaces
         run: |
           moon fmt --check
           moon info
-          git -c core.autocrlf=false diff --ignore-cr-at-eol --exit-code -- '**/*.mbti'
+          git diff --ignore-cr-at-eol --exit-code -- '**/*.mbti'
 
       - name: Run full test suite across wasm-gc, wasm, js, and native
-        shell: bash
         run: |
           moon test --deny-warn --target wasm-gc
           moon test --deny-warn --target wasm
@@ -66,25 +64,55 @@ jobs:
           moon test --deny-warn --target native
 
       - name: Verify runnable CLIs (WasmGC demo, JS file/JSON CLI, Native async/fs CLI)
-        shell: bash
         run: |
           moon run cmd/main -- demo
           moon run cmd/main -- diff tr-checkout-200 tr-checkout-502
           moon run cmd/main -- fmt '{resource.service.name="api"}>>{status=error}'
           moon run cmd/main -- lint '{ span:status = error }'
-          moon run cmd/main -- lint --strict-tempo '{ resource.app.kubernetes.io/name = "gw" }'
           moon run --target js cmd/main -- stats --file examples/collector_export.ndjson --json
           moon run --target js cmd/main -- links --file examples/jaeger_trace.json --strict --json
           moon run --target native cmd/cli -- stats --strict --file examples/otel_collector_strict.json --json
           moon run --target native cmd/cli -- links --strict --file examples/jaeger_trace.json 7a8b9c0d1e2f3a4b5c6d7e8f9a0b1c2d
           moon run --target native cmd/cli -- query --strict --file examples/zipkin_v2_spans.json '{ span.peer.service = "redis-cache" && span:status = error }'
-          moon run --target native cmd/cli -- query --strict-tempo --file examples/collector_export.ndjson --step 2s --json '{} | count_over_time() by (span:status)'
+          moon run --target native cmd/cli -- query --file examples/collector_export.ndjson --step 2s --json '{} | count_over_time() by (span:status)'
+          moon run --target native cmd/cli -- query --dialect extended --file examples/collector_export.ndjson '{ parent.resource.service.name = "api-gateway" }'
+          moon run --target native cmd/cli -- query --expect 1 --file examples/collector_export.ndjson '{ resource.service.name = "api-gateway" } >> { span.db.system = "postgresql" && span:status = error }'
           moon run --target native cmd/cli -- diff --file examples/collector_export.ndjson tr-agent-fast tr-agent-n-plus-one
           moon package --list
 
-      - name: Build MoonBit JS browser engine and run 21-check ESM conformance suite
-        shell: bash
+      - name: Build the JavaScript bundle and test it in Node.js
         run: |
           moon build --deny-warn --target js --release --strip web
           cp _build/js/release/build/web/web.js _build/js/release/build/web/web.mjs
-          node scripts/verify_conformance.mjs ./_build/js/release/build/web/web.mjs
+          node scripts/test_web_bundle.mjs ./_build/js/release/build/web/web.mjs
+
+  tempo:
+    name: Same answers as Tempo v2.9.5
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install MoonBit toolchain
+        uses: moonbit-community/setup-moonbit@04293a8a813bfd4b6c2fce22701b52ae1050d100
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Cache the Tempo release
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/moontraceql-tempo
+          key: tempo-2.9.5-linux-amd64
+
+      - name: Build the engine
+        run: moon build --deny-warn --target js --release --strip web
+
+      - name: Ask Tempo and MoonTraceQL the same queries
+        env:
+          TEMPO_CACHE: /home/runner/.cache/moontraceql-tempo
+        run: |
+          node conformance/check.mjs --joins --random 2000 --seed 1
+          node conformance/check.mjs --traces 1 --random 1000 --seed 1

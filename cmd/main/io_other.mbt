@@ -1,6 +1,7 @@
 ///|
 fn read_text_file(path : String) -> Result[String, String] {
+  ignore(path)
   Err(
-    "Local file reading (`--file \{path}`) requires `--target native cmd/cli` (async stdlib fs) or `--target js cmd/main`",
+    "this build has no file access; use `moon run --target native cmd/cli` or `moon run --target js cmd/main`",
   )
 }

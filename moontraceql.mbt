@@ -27,103 +27,29 @@ pub impl Show for QueryError with fn output(self, logger) {
 }
 
 ///|
-/// Parses a TraceQL v2 query string into an AST.
+/// Re-exported so that callers can write `dialect=Extended`.
+pub using @semantics {type Dialect}
+
+///|
+/// Parses a TraceQL query string into an AST.
 pub fn parse_query(source : String) -> @ast.Query raise @parser.ParseError {
   @parser.parse(source)
 }
 
 ///|
-/// Parses and canonically formats a TraceQL v2 query string.
+/// Parses and canonically formats a TraceQL query string.
 pub fn format_query(source : String) -> String raise @parser.ParseError {
   @ast.format_query(@parser.parse(source))
 }
 
 ///|
-/// A parsed, lint-validated, and plan-compiled TraceQL v2 query with pre-compiled
-/// Thompson NFA regex patterns ready for repeated execution across trace stores.
-pub struct CompiledQuery {
-  source : String
-  formatted : String
-  ast : @ast.Query
-  diagnostics : Array[@linter.Diagnostic]
-  strict_tempo : Bool
-  priv prepared : @engine.PreparedQuery
-}
-
-///|
-/// Returns the number of pre-compiled Thompson NFA regexes cached inside this query.
-pub fn CompiledQuery::cached_regex_count(self : CompiledQuery) -> Int32 {
-  self.prepared.cached_regex_count()
-}
-
-///|
-/// Parses a TraceQL v2 query and runs static semantic validation and performance linting.
-/// Set `strict_tempo=true` to also reject MoonTraceQL extensions not implemented in
-/// Grafana Tempo v2.9.5 (`parent`, `parent.*`, `childCount`, scalar pipelines/arithmetic,
-/// and metrics `by(...)` with more than 7 attributes).
+/// Parses a TraceQL query and runs static semantic validation and performance linting.
+/// Under the default dialect, the Error diagnostics are Tempo v2.9.5's rejections.
 pub fn lint_query(
   source : String,
-  strict_tempo~ : Bool = false,
+  dialect~ : Dialect = Tempo295,
 ) -> Array[@linter.Diagnostic] raise @parser.ParseError {
-  @linter.lint(@parser.parse(source), strict_tempo~)
-}
-
-///|
-/// Parses, validates, and compiles a TraceQL v2 query once for repeated execution.
-pub fn compile_query(
-  source : String,
-  strict_tempo~ : Bool = false,
-) -> CompiledQuery raise QueryError {
-  let ast = @parser.parse(source) catch { e => raise ParseFailure(e) }
-  let diagnostics = @linter.lint(ast, strict_tempo~)
-  if @linter.has_errors(diagnostics) {
-    raise ValidationFailure(diagnostics)
-  }
-  let prepared = @engine.compile(ast) catch { e => raise EvalFailure(e) }
-  {
-    source,
-    formatted: @ast.format_query(ast),
-    ast,
-    diagnostics,
-    strict_tempo,
-    prepared,
-  }
-}
-
-///|
-/// Executes a pre-compiled `CompiledQuery` against an in-memory `TraceStore`.
-pub fn execute_compiled(
-  store : @model.TraceStore,
-  compiled : CompiledQuery,
-  limits~ : @engine.EvalLimits = @engine.EvalLimits::default(),
-) -> @engine.EvalOutput raise QueryError {
-  @engine.eval_prepared(store, compiled.prepared, limits~) catch {
-    e => raise EvalFailure(e)
-  }
-}
-
-///|
-/// Evaluates a pre-compiled `CompiledQuery` over evenly spaced time buckets.
-pub fn execute_range_compiled(
-  store : @model.TraceStore,
-  compiled : CompiledQuery,
-  step_ns~ : Int64,
-  start_ns~ : Int64? = None,
-  end_ns~ : Int64? = None,
-  empty_policy~ : @engine.EmptyBucketPolicy = Auto,
-  limits~ : @engine.EvalLimits = @engine.EvalLimits::default(),
-) -> @engine.RangeMetricsResult raise QueryError {
-  @engine.eval_range_prepared(
-    store,
-    compiled.prepared,
-    step_ns~,
-    start_ns~,
-    end_ns~,
-    empty_policy~,
-    limits~,
-  ) catch {
-    e => raise EvalFailure(e)
-  }
+  @linter.lint(@parser.parse(source), dialect~)
 }
 
 ///|
@@ -183,16 +109,54 @@ pub fn parse_otlp_auto(
 }
 
 ///|
-/// Compiles, validates (rejecting Error-severity static diagnostics), and executes
-/// a TraceQL v2 query string against an existing `TraceStore`.
+/// A query that is parsed, validated and compiled once and can then run on any
+/// number of stores.
+pub struct CompiledQuery {
+  source : String
+  /// Warnings and hints about the query; it has no errors
+  diagnostics : Array[@linter.Diagnostic]
+  priv prepared : @engine.PreparedQuery
+}
+
+///|
+/// Parses, validates and compiles a TraceQL query for repeated use.
+pub fn compile_query(
+  source : String,
+  dialect~ : Dialect = Tempo295,
+) -> CompiledQuery raise QueryError {
+  let query = @parser.parse(source) catch { e => raise ParseFailure(e) }
+  let diagnostics = @linter.lint(query, dialect~)
+  if @linter.has_errors(diagnostics) {
+    raise ValidationFailure(diagnostics)
+  }
+  let prepared = @engine.compile(query, dialect~) catch {
+    e => raise EvalFailure(e)
+  }
+  { source, diagnostics, prepared, }
+}
+
+///|
+/// Evaluates a compiled query against a `TraceStore`.
+pub fn execute_compiled(
+  store : @model.TraceStore,
+  query : CompiledQuery,
+  limits~ : @engine.EvalLimits = @engine.EvalLimits::default(),
+) -> @engine.EvalOutput raise QueryError {
+  @engine.eval_prepared(store, query.prepared, limits~) catch {
+    e => raise EvalFailure(e)
+  }
+}
+
+///|
+/// Parses, validates and evaluates a TraceQL query against an existing
+/// `TraceStore`. The default dialect answers as Tempo v2.9.5 does.
 pub fn execute(
   store : @model.TraceStore,
   query_source : String,
-  strict_tempo~ : Bool = false,
+  dialect~ : Dialect = Tempo295,
   limits~ : @engine.EvalLimits = @engine.EvalLimits::default(),
 ) -> @engine.EvalOutput raise QueryError {
-  let compiled = compile_query(query_source, strict_tempo~)
-  execute_compiled(store, compiled, limits~)
+  execute_compiled(store, compile_query(query_source, dialect~), limits~)
 }
 
 ///|
@@ -201,9 +165,10 @@ pub fn execute(
 pub fn execute_unchecked(
   store : @model.TraceStore,
   query_source : String,
+  dialect~ : Dialect = Tempo295,
 ) -> @engine.EvalOutput raise QueryError {
   let query = @parser.parse(query_source) catch { e => raise ParseFailure(e) }
-  @engine.eval(store, query) catch {
+  @engine.eval(store, query, dialect~) catch {
     e => raise EvalFailure(e)
   }
 }
@@ -229,7 +194,11 @@ pub fn parse_duration_ns(raw : String) -> Int64 raise @parser.ParseError {
 }
 
 ///|
-/// Compiles, validates, and evaluates a time-bucketed TraceQL range metrics query.
+/// Parses, validates and evaluates a TraceQL metrics query over time steps.
+///
+/// Steps follow Tempo's `query_range`: timestamps are multiples of `step_ns`
+/// and each point covers the spans that start in `(timestamp - step, timestamp]`.
+/// Without `start_ns` or `end_ns` the range spans the loaded traces.
 pub fn execute_range(
   store : @model.TraceStore,
   query_source : String,
@@ -237,19 +206,63 @@ pub fn execute_range(
   start_ns~ : Int64? = None,
   end_ns~ : Int64? = None,
   empty_policy~ : @engine.EmptyBucketPolicy = Auto,
-  strict_tempo~ : Bool = false,
+  dialect~ : Dialect = Tempo295,
   limits~ : @engine.EvalLimits = @engine.EvalLimits::default(),
 ) -> @engine.RangeMetricsResult raise QueryError {
-  let compiled = compile_query(query_source, strict_tempo~)
   execute_range_compiled(
     store,
-    compiled,
+    compile_query(query_source, dialect~),
     step_ns~,
     start_ns~,
     end_ns~,
     empty_policy~,
     limits~,
   )
+}
+
+///|
+/// Like `execute_range`, for a compiled query.
+pub fn execute_range_compiled(
+  store : @model.TraceStore,
+  query : CompiledQuery,
+  step_ns~ : Int64,
+  start_ns~ : Int64? = None,
+  end_ns~ : Int64? = None,
+  empty_policy~ : @engine.EmptyBucketPolicy = Auto,
+  limits~ : @engine.EvalLimits = @engine.EvalLimits::default(),
+) -> @engine.RangeMetricsResult raise QueryError {
+  @engine.eval_range_prepared(
+    store,
+    query.prepared,
+    step_ns~,
+    start_ns~,
+    end_ns~,
+    empty_policy~,
+    limits~,
+  ) catch {
+    e => raise EvalFailure(e)
+  }
+}
+
+///|
+/// Prints a label set as `{name="value", other=10}`.
+fn format_labels(labels : Array[(String, @model.AttrValue)]) -> String {
+  let buf = StringBuilder()
+  buf.write_char('{')
+  for i = 0; i < labels.length(); i = i + 1 {
+    if i > 0 {
+      buf.write_string(", ")
+    }
+    let (name, value) = labels[i]
+    buf.write_string(name)
+    buf.write_char('=')
+    match value {
+      Str(s) => buf.write_string("\"\{s}\"")
+      v => buf.write_string(v.to_display_string())
+    }
+  }
+  buf.write_char('}')
+  buf.to_string()
 }
 
 ///|
@@ -262,16 +275,7 @@ pub fn render_range_metrics(result : @engine.RangeMetricsResult) -> String {
   let bars : Array[Char] = ['.', ':', '-', '=', '+', '*', '#', '@']
   for i = 0; i < result.series.length(); i = i + 1 {
     let s = result.series[i]
-    let lbl = StringBuilder()
-    lbl.write_char('{')
-    for j = 0; j < s.labels.length(); j = j + 1 {
-      if j > 0 {
-        lbl.write_string(", ")
-      }
-      let (k, v) = s.labels[j]
-      lbl.write_string("\{k}=\"\{v}\"")
-    }
-    lbl.write_char('}')
+    let lbl = format_labels(s.labels)
     let mut max_v = 0.0
     for b = 0; b < s.points.length(); b = b + 1 {
       match s.points[b].value {
@@ -298,7 +302,7 @@ pub fn render_range_metrics(result : @engine.RangeMetricsResult) -> String {
           }
       }
     }
-    buf.write_string("  \{lbl.to_string()} [\{spark.to_string()}]\n")
+    buf.write_string("  \{lbl} [\{spark.to_string()}]\n")
     for b = 0; b < s.points.length(); b = b + 1 {
       let pt = s.points[b]
       let rel = @model.format_duration_ns(pt.timestamp_ns - result.start_ns)
@@ -311,17 +315,17 @@ pub fn render_range_metrics(result : @engine.RangeMetricsResult) -> String {
 }
 
 ///|
-/// One-shot convenience helper: decodes OTLP/JSON traces and evaluates a TraceQL v2 query.
+/// One-shot convenience helper: decodes OTLP/JSON traces and evaluates a TraceQL query.
 pub fn query_otlp(
   otlp_json : String,
   query_source : String,
   strict~ : Bool = false,
-  strict_tempo~ : Bool = false,
+  dialect~ : Dialect = Tempo295,
 ) -> @engine.EvalOutput raise QueryError {
   let store = @model.parse_otlp_json(otlp_json, strict~) catch {
     e => raise OtlpError(e)
   }
-  execute(store, query_source, strict_tempo~)
+  execute(store, query_source, dialect~)
 }
 
 ///|
@@ -443,7 +447,7 @@ pub fn render_eval_output(output : @engine.EvalOutput) -> String {
       for i = 0; i < traces.length(); i = i + 1 {
         let t = traces[i]
         buf.write_string(
-          "  [\{i + 1}] trace=\{t.trace_id} root=\{t.root_service_name}:\{t.root_name} total=\{@model.format_duration_ns(t.trace_duration_ns)} matched_spans=\{t.matched_span_ids.length()}\n",
+          "  [\{i + 1}] trace=\{t.trace_id} root=\{@model.root_label(t.root_service_name, t.root_name)} total=\{@model.format_duration_ns(t.trace_duration_ns)} matched_spans=\{t.matched_span_ids.length()}\n",
         )
         for j = 0; j < t.rows.length(); j = j + 1 {
           let row = t.rows[j]
@@ -470,31 +474,13 @@ pub fn render_eval_output(output : @engine.EvalOutput) -> String {
       )
       for i = 0; i < m.series.length(); i = i + 1 {
         let s = m.series[i]
-        let lbl = StringBuilder()
-        lbl.write_char('{')
-        for j = 0; j < s.labels.length(); j = j + 1 {
-          if j > 0 {
-            lbl.write_string(", ")
-          }
-          let (k, v) = s.labels[j]
-          lbl.write_string("\{k}=\"\{v}\"")
-        }
-        lbl.write_char('}')
+        let lbl = format_labels(s.labels)
         let sample_note = if s.sample_count == s.matched_span_count {
           "samples=\{s.sample_count}"
         } else {
           "samples=\{s.sample_count}/\{s.matched_span_count} matched"
         }
-        buf.write_string(
-          "  \{lbl.to_string()} => \{s.formatted_value} (\{sample_note})\n",
-        )
-        if s.buckets.length() > 0 {
-          for b = 0; b < s.buckets.length(); b = b + 1 {
-            let bkt = s.buckets[b]
-            let bar = String::make(bkt.count * 3, '#')
-            buf.write_string("      le<=\{bkt.le_label}: \{bkt.count} \{bar}\n")
-          }
-        }
+        buf.write_string("  \{lbl} => \{s.formatted_value} (\{sample_note})\n")
       }
     }
   }

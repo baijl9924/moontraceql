@@ -321,6 +321,9 @@ pub(all) struct Span {
   mut nested_set_left : Int32
   mut nested_set_right : Int32
   mut nested_set_parent : Int32
+  /// True when following parents ends at a span without a parent ID. Spans
+  /// below a parent that was never received have no position in the tree.
+  mut in_tree : Bool
 }
 
 ///|
@@ -374,7 +377,8 @@ pub fn Span::new(
     depth: 0,
     nested_set_left: 0,
     nested_set_right: 0,
-    nested_set_parent: 0,
+    nested_set_parent: -1,
+    in_tree: false,
   }
 }
 
@@ -425,13 +429,9 @@ pub fn Span::is_child_of(self : Span, other : Span) -> Bool {
 }
 
 ///|
-/// O(1) sibling check (distinct rooted spans sharing the same `nestedSetParent`).
-/// Orphan spans (`nested_set_left == 0`) are not siblings of root spans or other orphans.
+/// O(1) sibling check (distinct spans sharing the same parent; roots are siblings if multiple roots exist).
 pub fn Span::is_sibling_of(self : Span, other : Span) -> Bool {
-  self.nested_set_left > 0 &&
-  other.nested_set_left > 0 &&
-  self.index != other.index &&
-  self.nested_set_parent == other.nested_set_parent
+  self.index != other.index && self.parent_index == other.parent_index
 }
 
 ///|
@@ -489,7 +489,8 @@ pub fn Trace::from_spans(trace_id : String, raw_spans : Array[Span]) -> Trace {
       depth: 0,
       nested_set_left: 0,
       nested_set_right: 0,
-      nested_set_parent: 0,
+      nested_set_parent: -1,
+      in_tree: false,
     }
     match span_id_to_index.get(copy.span_id) {
       Some(existing_idx) => {
@@ -505,9 +506,7 @@ pub fn Trace::from_spans(trace_id : String, raw_spans : Array[Span]) -> Trace {
     }
   }
 
-  // Link parents and children.
-  // Only true root spans (empty parentSpanId) enter `roots` for Tempo 2.9.x nested-set indexing;
-  // orphan spans whose parentSpanId is absent from the trace keep nestedSetLeft/Right/Parent = 0.
+  // Link parents and children
   let roots : Array[Int32] = []
   let mut orphan_count = 0
   for i = 0; i < spans.length(); i = i + 1 {
@@ -518,21 +517,14 @@ pub fn Trace::from_spans(trace_id : String, raw_spans : Array[Span]) -> Trace {
           spans[i].parent_index = pidx
           spans[pidx].children.push(i)
         }
-        _ => orphan_count = orphan_count + 1
+        _ => {
+          orphan_count = orphan_count + 1
+          roots.push(i)
+        }
       }
     } else {
       roots.push(i)
     }
-  }
-
-  // Sort roots and each span's children chronologically by start time
-  roots.sort_by(fn(a, b) {
-    spans[a].start_time_unix_nano.compare(spans[b].start_time_unix_nano)
-  })
-  for i = 0; i < spans.length(); i = i + 1 {
-    spans[i].children.sort_by(fn(a, b) {
-      spans[a].start_time_unix_nano.compare(spans[b].start_time_unix_nano)
-    })
   }
 
   // Iterative Euler tour DFS (explicit stack avoids call-stack overflow on deep traces)
@@ -541,7 +533,7 @@ pub fn Trace::from_spans(trace_id : String, raw_spans : Array[Span]) -> Trace {
   let mut counter = 1
   let stack : Array[(Int32, Int32, Bool)] = []
 
-  fn run_iter_dfs(start_node : Int32) -> Unit {
+  fn run_iter_dfs(start_node : Int32, in_tree : Bool) -> Unit {
     stack.push((start_node, 0, true))
     while stack.length() > 0 {
       let (node, depth, entering) = stack.pop().unwrap()
@@ -551,6 +543,7 @@ pub fn Trace::from_spans(trace_id : String, raw_spans : Array[Span]) -> Trace {
         }
         visited[node] = true
         spans[node].depth = depth
+        spans[node].in_tree = in_tree
         spans[node].nested_set_left = counter
         counter = counter + 1
         dfs_order.push(node)
@@ -569,24 +562,40 @@ pub fn Trace::from_spans(trace_id : String, raw_spans : Array[Span]) -> Trace {
     }
   }
 
+  // Real roots are numbered first so that orphans never shift their intervals
   for i = 0; i < roots.length(); i = i + 1 {
-    if !visited[roots[i]] {
-      run_iter_dfs(roots[i])
+    if spans[roots[i]].parent_span_id == "" {
+      run_iter_dfs(roots[i], true)
     }
   }
-  // Assign nestedSetParent for rooted spans: parent's nestedSetLeft, or -1 for true roots.
-  // Unreached orphan/cycle spans retain nestedSetLeft = 0, nestedSetRight = 0, nestedSetParent = 0
-  // (matching Grafana Tempo v2.9.5).
+  for i = 0; i < roots.length(); i = i + 1 {
+    if !visited[roots[i]] {
+      run_iter_dfs(roots[i], false)
+    }
+  }
+  // Visit any disconnected cycle nodes if present
   for i = 0; i < spans.length(); i = i + 1 {
-    if visited[i] {
-      let pidx = spans[i].parent_index
-      if pidx >= 0 && pidx < spans.length() && visited[pidx] {
-        spans[i].nested_set_parent = spans[pidx].nested_set_left
-      } else {
-        spans[i].nested_set_parent = -1
-      }
+    if !visited[i] {
+      run_iter_dfs(i, false)
+    }
+  }
+  // Intervals number siblings in the order they were received, as Tempo does;
+  // from here on children are listed chronologically
+  for i = 0; i < spans.length(); i = i + 1 {
+    spans[i].children.sort_by(fn(a, b) {
+      spans[a].start_time_unix_nano.compare(spans[b].start_time_unix_nano)
+    })
+  }
+  roots.sort_by(fn(a, b) {
+    spans[a].start_time_unix_nano.compare(spans[b].start_time_unix_nano)
+  })
+  // Assign nestedSetParent: parent's nestedSetLeft, or -1 for root spans (Tempo 2.9.x convention)
+  for i = 0; i < spans.length(); i = i + 1 {
+    let pidx = spans[i].parent_index
+    if pidx >= 0 && pidx < spans.length() {
+      spans[i].nested_set_parent = spans[pidx].nested_set_left
     } else {
-      spans[i].nested_set_parent = 0
+      spans[i].nested_set_parent = -1
     }
   }
 
@@ -623,18 +632,22 @@ pub fn Trace::from_spans(trace_id : String, raw_spans : Array[Span]) -> Trace {
   } else {
     0L
   }
-  let root_index = if roots.length() > 0 {
-    roots[0]
-  } else if spans.length() > 0 {
-    0
-  } else {
-    -1
+  // Views follow the earliest top-level span. The trace's name comes from the
+  // last root span received, and stays empty when no root was received.
+  let mut root_index = if roots.length() > 0 { roots[0] } else { -1 }
+  let mut root_name = ""
+  let mut root_service_name = ""
+  for i = 0; i < spans.length(); i = i + 1 {
+    if spans[i].parent_span_id == "" {
+      root_name = spans[i].name
+      root_service_name = match spans[i].resource_attrs.get("service.name") {
+        Some(Str(service)) => service
+        _ => ""
+      }
+    }
   }
-  let root_name = if root_index >= 0 { spans[root_index].name } else { "" }
-  let root_service_name = if root_index >= 0 {
-    spans[root_index].service_name()
-  } else {
-    ""
+  if root_index < 0 && spans.length() > 0 {
+    root_index = 0
   }
   {
     trace_id: norm_trace_id,
@@ -732,5 +745,21 @@ pub fn TraceStore::get_trace(self : TraceStore, trace_id : String) -> Trace? {
   match self.trace_index.get(normalize_id(trace_id)) {
     Some(idx) => Some(self.traces[idx])
     None => None
+  }
+}
+
+///|
+/// `service:name` of a trace's root span. The placeholder for a root that has
+/// not arrived is the one Tempo's search response uses.
+pub fn root_label(service_name : String, name : String) -> String {
+  let service = if service_name == "" {
+    "<root span not yet received>"
+  } else {
+    service_name
+  }
+  if name == "" {
+    service
+  } else {
+    "\{service}:\{name}"
   }
 }
