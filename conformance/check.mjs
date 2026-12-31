@@ -10,7 +10,7 @@
 // `--traces T` replaces the fixed traces by random ones from seed T. The joins then
 // do not apply.
 import { parseArgs } from "node:util";
-import { optionsFor, sameAnswer } from "./compare.mjs";
+import { optionsFor, sameAnswer, sameVaryingTraces } from "./compare.mjs";
 import { randomTraces, spanId } from "./dataset.mjs";
 import { Generator, rng } from "./generate.mjs";
 import { DEFAULT_ENGINE, loadMoon } from "./moon.mjs";
@@ -81,11 +81,24 @@ async function run(name, mode, queries, tempo, moon) {
         tally.same++;
         continue;
       }
-      // Some of Tempo's answers change from run to run. Ours has to be one of them.
-      const answers = [];
-      for (let i = 0; i < 40; i++) answers.push(await tempo.ask(query, mode));
-      const varies = answers.some((a) => !sameAnswer(expected, a, options));
-      if (varies && answers.some((a) => sameAnswer(a, actual, options))) tally.varying.push(query);
+      // Some of Tempo's answers change from run to run, independently per trace
+      // (such as `by()` group order before `coalesce() | sum()` on mixed types).
+      // Ours has to match Tempo's observed answers (whole-response or per-trace).
+      const samples = [expected];
+      let matched = false;
+      for (let i = 0; i < 80; i++) {
+        samples.push(await tempo.ask(query, mode));
+        const varies = samples.some((a) => !sameAnswer(expected, a, options));
+        if (
+          varies &&
+          (samples.some((a) => sameAnswer(a, actual, options)) ||
+            sameVaryingTraces(samples, actual, options))
+        ) {
+          matched = true;
+          break;
+        }
+      }
+      if (matched) tally.varying.push(query);
       else tally.different.push({ query, expected, actual });
     }
   };

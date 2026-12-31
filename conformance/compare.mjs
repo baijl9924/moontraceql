@@ -230,6 +230,36 @@ export function sameAnswer(a, b, { ranked = false, uncut, grouped = false } = {}
   return true;
 }
 
+function sameTraceEntry(a, b) {
+  if (!a && !b) return true;
+  if (!a || !b) return false;
+  return sameSpansets(a, b);
+}
+
+/**
+ * Checks whether `actual` is a valid combination of per-trace answers seen in
+ * `samples` when Tempo varies independently per trace (for example `by()` map
+ * iteration order before `coalesce() | sum()` on mixed attribute types).
+ * Returns true only if Tempo actually varies on every trace where `actual`
+ * differs from `samples[0]`, and every trace of `actual` matches at least one
+ * sample from Tempo.
+ */
+export function sameVaryingTraces(samples, actual, options = {}) {
+  if (options.grouped || actual.error || actual.kind !== "traces") return false;
+  if (samples.some((s) => s.error || s.kind !== "traces" || s.merged)) return false;
+  const ids = new Set(Object.keys(actual.traces));
+  for (const s of samples) for (const id of Object.keys(s.traces)) ids.add(id);
+  let anyVaries = false;
+  for (const id of ids) {
+    const first = samples[0].traces[id];
+    const variesHere = samples.some((s) => !sameTraceEntry(first, s.traces[id]));
+    if (variesHere) anyVaries = true;
+    if (!samples.some((s) => sameTraceEntry(s.traces[id], actual.traces[id]))) return false;
+    if (!sameTraceEntry(first, actual.traces[id]) && !variesHere) return false;
+  }
+  return anyVaries;
+}
+
 /** Comparison options for a query; `moon` answers `(query, mode)`. */
 export function optionsFor(query, moon) {
   return {

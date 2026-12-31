@@ -55,6 +55,7 @@ is looser:
 | `topk` / `bottomk` with equal values | The kept values at each timestamp |
 | `compare()` with equally frequent values at the cut | The counts, and that every kept value has the right count |
 | A structural join after `by()` without `coalesce()` | The spans of each trace, not their groups |
+| `by()` before `coalesce()` and `sum()` / `avg()` on mixed types | Per-trace agreement with Tempo's observed runs, since Tempo varies per trace |
 | `with (sample = …)` on metrics | Not compared; MoonTraceQL samples deterministically |
 
 After some queries on `trace:id` or `span:id`, Tempo leaves these IDs out of its
