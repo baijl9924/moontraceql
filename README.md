@@ -45,7 +45,7 @@ MoonTraceQL `v0.3.1` delivers complete language compatibility with Grafana Tempo
 
 ### Scope and Execution Model
 
-MoonTraceQL executes the full Grafana Tempo `v2.9.5` TraceQL language over portable in-memory trace stores (OTLP JSON/NDJSON, Jaeger JSON, and Zipkin v2) with configurable `@engine.EvalLimits` (default `1,024` range buckets; see [RESOURCE_LIMITS.md](./RESOURCE_LIMITS.md)), rather than replicating Tempo's distributed Go backend, `vparquet5` storage cluster, or binary OTLP/Protobuf wire protocol. For confirmed upstream Tempo `v2.9.5` bugs (such as integer exponentiation operand reversal fixed upstream in Grafana Tempo `#8241` and integer divide-by-zero panics fixed in `#6579`), MoonTraceQL follows the TraceQL language specification; complete notes are recorded in [CONFORMANCE.md](./CONFORMANCE.md).
+MoonTraceQL executes the Grafana Tempo `v2.9.5` TraceQL language over portable in-memory OTLP JSON/NDJSON, Jaeger JSON, and Zipkin v2 trace stores with configurable `@engine.EvalLimits` (default `1,024` range buckets; see [RESOURCE_LIMITS.md](./RESOURCE_LIMITS.md)). Full clause-by-clause verification details are recorded in [CONFORMANCE.md](./CONFORMANCE.md).
 
 ## Architecture
 
